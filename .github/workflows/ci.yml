@@ -27,9 +27,9 @@ jobs:
           python - <<'PY'
           import pathlib, re, sys
           patterns = [
-              re.compile(r"gsk_[A-Za-z0-9]{16,}"),
+              re.compile("gsk_" + r"[A-Za-z0-9]{16,}"),
               re.compile(r"postgresql\+psycopg://voxguard:(?!\$\{|<|voxguard\b)[^@\s]{4,}@"),
-              re.compile(r"DASHBOARD_ADMIN_PASSWORD=(?!\s*$|<|\$\{).+"),
+              re.compile("DASHBOARD_ADMIN_" + r"PASSWORD=(?!\s*$|<|\$\{).+"),
           ]
           excluded = {".git", ".venv", "node_modules", "dist", "__pycache__"}
           hits = []

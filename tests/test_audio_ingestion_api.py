@@ -124,6 +124,8 @@ def test_audio_upload_wav_success_maps_turns_and_cleans_temp_files(
     custom_settings = Settings(
         _env_file=None,
         app_env="test",
+        dashboard_auth_required=False,
+        dashboard_admin_password=None,
         audio_temp_directory=str(temp_root),
         audio_max_file_size_mb=5,
         audio_max_duration_seconds=60,
@@ -219,6 +221,8 @@ def test_audio_upload_validation_and_error_cases(
     custom_settings = Settings(
         _env_file=None,
         app_env="test",
+        dashboard_auth_required=False,
+        dashboard_admin_password=None,
         audio_temp_directory=str(temp_root),
         audio_max_file_size_mb=1,
         audio_max_duration_seconds=5,
