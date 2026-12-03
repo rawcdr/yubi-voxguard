@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     debug: bool = Field(default=True)
 
     groq_api_key: SecretStr | None = Field(default=None)
-    groq_llm_model: str = Field(default="llama-3.3-70b-versatile", min_length=1)
+    groq_llm_model: str = Field(default="openai/gpt-oss-120b", min_length=1)
     groq_stt_model: str = Field(default="whisper-large-v3-turbo", min_length=1)
 
     database_url: str = Field(default="sqlite:///./voxguard.db", min_length=1)

@@ -15,7 +15,8 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --locked --no-dev --no-install-project
 
 # Copy application source and package metadata, then install non-editably
-COPY README.md ./
+COPY README.md alembic.ini ./
+COPY alembic ./alembic
 COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 

@@ -1,0 +1,82 @@
+"""Domain enumerations and state transition rules."""
+
+from enum import StrEnum
+
+from voxguard.core.exceptions import InvalidStateTransitionError
+
+
+class CallStatus(StrEnum):
+    """Lifecycle status of an ingested voice call."""
+
+    INGESTED = "ingested"
+    QUEUED = "queued"
+    EVALUATING = "evaluating"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class SpeakerRole(StrEnum):
+    """Participant role for a conversation turn."""
+
+    AGENT = "agent"
+    CUSTOMER = "customer"
+    SYSTEM = "system"
+
+
+class AuditJobStatus(StrEnum):
+    """Processing status for a call audit job."""
+
+    PENDING = "pending"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class Severity(StrEnum):
+    """Policy or safety violation severity levels."""
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class EvaluationStatus(StrEnum):
+    """Outcome status of a call safety evaluation."""
+
+    PENDING = "pending"
+    PASSED = "passed"
+    FLAGGED = "flagged"
+    VIOLATION = "violation"
+    ERROR = "error"
+
+
+AUDIT_JOB_TRANSITIONS: dict[AuditJobStatus, frozenset[AuditJobStatus]] = {
+    AuditJobStatus.PENDING: frozenset(
+        {AuditJobStatus.IN_PROGRESS, AuditJobStatus.FAILED, AuditJobStatus.CANCELLED}
+    ),
+    AuditJobStatus.IN_PROGRESS: frozenset(
+        {AuditJobStatus.COMPLETED, AuditJobStatus.FAILED, AuditJobStatus.CANCELLED}
+    ),
+    AuditJobStatus.COMPLETED: frozenset(),
+    AuditJobStatus.FAILED: frozenset({AuditJobStatus.PENDING}),
+    AuditJobStatus.CANCELLED: frozenset(),
+}
+
+
+def validate_audit_job_transition(
+    current: AuditJobStatus,
+    target: AuditJobStatus,
+) -> None:
+    """Validate whether an AuditJob can transition from current to target status."""
+    allowed = AUDIT_JOB_TRANSITIONS[current]
+    if target not in allowed:
+        raise InvalidStateTransitionError(
+            f"Invalid audit job transition: {current.value} -> {target.value}",
+            details={
+                "current_status": current.value,
+                "target_status": target.value,
+                "allowed_targets": sorted(status.value for status in allowed),
+            },
+        )

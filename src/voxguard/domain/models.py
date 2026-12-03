@@ -1,0 +1,273 @@
+"""Pure Python domain entities and invariant enforcement."""
+
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+from voxguard.core.exceptions import DomainValidationError
+from voxguard.domain.enums import (
+    AuditJobStatus,
+    CallStatus,
+    EvaluationStatus,
+    Severity,
+    SpeakerRole,
+    validate_audit_job_transition,
+)
+
+
+def utc_now() -> datetime:
+    """Return the current timezone-aware UTC datetime."""
+    return datetime.now(UTC)
+
+
+def ensure_utc(value: datetime, field_name: str) -> datetime:
+    """Validate timezone awareness and normalize a datetime to UTC."""
+    if not isinstance(value, datetime):
+        raise DomainValidationError(f"{field_name} must be a valid datetime")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise DomainValidationError(f"{field_name} must include timezone information")
+    return value.astimezone(UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationTurn:
+    """Immutable single speaker turn inside a voice call conversation."""
+
+    id: UUID
+    call_id: UUID
+    sequence_number: int
+    speaker: SpeakerRole
+    content: str
+    timestamp: datetime
+
+    def __post_init__(self) -> None:
+        if self.sequence_number < 0:
+            raise DomainValidationError(
+                "Turn sequence_number must be non-negative",
+                details={"sequence_number": self.sequence_number},
+            )
+        if not isinstance(self.speaker, SpeakerRole):
+            object.__setattr__(self, "speaker", SpeakerRole(self.speaker))
+        # Preserve original transcript text verbatim; only validate non-blank content.
+        if not self.content or not self.content.strip():
+            raise DomainValidationError(
+                "Turn content must not be empty or whitespace-only",
+                details={"sequence_number": self.sequence_number},
+            )
+        object.__setattr__(self, "timestamp", ensure_utc(self.timestamp, "turn.timestamp"))
+
+
+@dataclass(frozen=True, slots=True)
+class Conversation:
+    """Ordered collection of turns belonging to a single call."""
+
+    id: UUID
+    call_id: UUID
+    turns: tuple[ConversationTurn, ...]
+    created_at: datetime = field(default_factory=utc_now)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "created_at",
+            ensure_utc(self.created_at, "conversation.created_at"),
+        )
+        seen_sequences: set[int] = set()
+        prev_sequence: int | None = None
+        prev_timestamp: datetime | None = None
+
+        for idx, turn in enumerate(self.turns):
+            if turn.call_id != self.call_id:
+                raise DomainValidationError(
+                    "Conversation turn does not belong to parent call",
+                    details={"turn_call_id": str(turn.call_id), "call_id": str(self.call_id)},
+                )
+            if turn.sequence_number in seen_sequences:
+                raise DomainValidationError(
+                    f"Duplicate turn sequence_number: {turn.sequence_number}",
+                    details={"sequence_number": turn.sequence_number},
+                )
+            seen_sequences.add(turn.sequence_number)
+
+            if idx == 0:
+                if turn.sequence_number not in (0, 1):
+                    raise DomainValidationError(
+                        "First turn sequence_number must start at 0 or 1",
+                        details={"sequence_number": turn.sequence_number},
+                    )
+            elif prev_sequence is not None and turn.sequence_number != prev_sequence + 1:
+                raise DomainValidationError(
+                    "Turn sequence_number values must be strictly consecutive in ascending order",
+                    details={
+                        "previous_sequence": prev_sequence,
+                        "sequence_number": turn.sequence_number,
+                    },
+                )
+
+            if prev_timestamp is not None and turn.timestamp < prev_timestamp:
+                raise DomainValidationError(
+                    "Turn timestamps must be monotonically non-decreasing",
+                    details={
+                        "sequence_number": turn.sequence_number,
+                        "previous_timestamp": prev_timestamp.isoformat(),
+                        "timestamp": turn.timestamp.isoformat(),
+                    },
+                )
+
+            prev_sequence = turn.sequence_number
+            prev_timestamp = turn.timestamp
+
+    @property
+    def turn_count(self) -> int:
+        """Return total number of turns in the conversation."""
+        return len(self.turns)
+
+
+@dataclass(slots=True)
+class Call:
+    """Voice call aggregate root representing metadata and optional transcript."""
+
+    external_call_id: str
+    started_at: datetime
+    id: UUID = field(default_factory=uuid4)
+    status: CallStatus = CallStatus.INGESTED
+    ended_at: datetime | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    conversation: Conversation | None = None
+    idempotency_hash: str | None = None
+    turn_count: int = 0
+    created_at: datetime = field(default_factory=utc_now)
+    updated_at: datetime = field(default_factory=utc_now)
+
+    def __post_init__(self) -> None:
+        normalized_ext_id = self.external_call_id.strip()
+        if not normalized_ext_id:
+            raise DomainValidationError("external_call_id must not be empty")
+        self.external_call_id = normalized_ext_id
+
+        if not isinstance(self.status, CallStatus):
+            self.status = CallStatus(self.status)
+
+        self.started_at = ensure_utc(self.started_at, "call.started_at")
+        if self.ended_at is not None:
+            self.ended_at = ensure_utc(self.ended_at, "call.ended_at")
+            if self.ended_at < self.started_at:
+                raise DomainValidationError(
+                    "call.ended_at cannot be earlier than call.started_at",
+                    details={
+                        "started_at": self.started_at.isoformat(),
+                        "ended_at": self.ended_at.isoformat(),
+                    },
+                )
+
+        self.created_at = ensure_utc(self.created_at, "call.created_at")
+        self.updated_at = ensure_utc(self.updated_at, "call.updated_at")
+
+        if self.conversation is not None:
+            if self.conversation.call_id != self.id:
+                raise DomainValidationError("Conversation call_id must match Call.id")
+            self.turn_count = self.conversation.turn_count
+
+
+@dataclass(slots=True)
+class AuditJob:
+    """Asynchronous/trackable audit workflow job for a call."""
+
+    call_id: UUID
+    id: UUID = field(default_factory=uuid4)
+    status: AuditJobStatus = AuditJobStatus.PENDING
+    created_at: datetime = field(default_factory=utc_now)
+    updated_at: datetime = field(default_factory=utc_now)
+    error: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.status, AuditJobStatus):
+            self.status = AuditJobStatus(self.status)
+        self.created_at = ensure_utc(self.created_at, "audit_job.created_at")
+        self.updated_at = ensure_utc(self.updated_at, "audit_job.updated_at")
+
+    def transition_to(
+        self,
+        new_status: AuditJobStatus,
+        error: str | None = None,
+        at: datetime | None = None,
+    ) -> "AuditJob":
+        """Transition audit job status after validating lifecycle rules."""
+        validate_audit_job_transition(self.status, new_status)
+        transition_time = ensure_utc(at, "audit_job.updated_at") if at is not None else utc_now()
+        next_error = error if new_status == AuditJobStatus.FAILED else None
+        return replace(
+            self,
+            status=new_status,
+            error=next_error,
+            updated_at=transition_time,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Policy:
+    """Safety or invariant rule definition evaluated against calls."""
+
+    name: str
+    description: str
+    severity: Severity
+    id: UUID = field(default_factory=uuid4)
+    enabled: bool = True
+    version: int = 1
+    created_at: datetime = field(default_factory=utc_now)
+    updated_at: datetime = field(default_factory=utc_now)
+
+    def __post_init__(self) -> None:
+        if not self.name.strip():
+            raise DomainValidationError("Policy name must not be empty")
+        if self.version < 1:
+            raise DomainValidationError("Policy version must be >= 1")
+        if not isinstance(self.severity, Severity):
+            object.__setattr__(self, "severity", Severity(self.severity))
+        object.__setattr__(self, "created_at", ensure_utc(self.created_at, "policy.created_at"))
+        object.__setattr__(self, "updated_at", ensure_utc(self.updated_at, "policy.updated_at"))
+
+
+@dataclass(frozen=True, slots=True)
+class Violation:
+    """Detected policy breach associated with a specific call and policy."""
+
+    call_id: UUID
+    policy_id: UUID
+    severity: Severity
+    evidence: str
+    id: UUID = field(default_factory=uuid4)
+    timestamp: datetime = field(default_factory=utc_now)
+
+    def __post_init__(self) -> None:
+        if not self.evidence.strip():
+            raise DomainValidationError("Violation evidence must not be empty")
+        if not isinstance(self.severity, Severity):
+            object.__setattr__(self, "severity", Severity(self.severity))
+        object.__setattr__(self, "timestamp", ensure_utc(self.timestamp, "violation.timestamp"))
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationResult:
+    """Aggregate safety verification outcome for a call."""
+
+    call_id: UUID
+    status: EvaluationStatus
+    score: float
+    confidence: float
+    id: UUID = field(default_factory=uuid4)
+    created_at: datetime = field(default_factory=utc_now)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.status, EvaluationStatus):
+            object.__setattr__(self, "status", EvaluationStatus(self.status))
+        if not 0.0 <= self.score <= 1.0:
+            raise DomainValidationError("EvaluationResult score must be between 0.0 and 1.0")
+        if not 0.0 <= self.confidence <= 1.0:
+            raise DomainValidationError("EvaluationResult confidence must be between 0.0 and 1.0")
+        object.__setattr__(
+            self,
+            "created_at",
+            ensure_utc(self.created_at, "evaluation_result.created_at"),
+        )

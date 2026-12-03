@@ -18,7 +18,7 @@ format:
 	$(UV) run ruff format .
 
 typecheck:
-	$(UV) run mypy src
+	$(UV) run mypy src scripts alembic
 
 check: lint
 	$(UV) run ruff format --check .

@@ -7,17 +7,27 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy import Engine
 
 from voxguard import __version__
-from voxguard.api.routes import health_router
+from voxguard.api.middleware import CorrelationIdMiddleware
+from voxguard.api.routes import audit_jobs_router, calls_router, health_router
 from voxguard.core.config import Settings, get_settings
-from voxguard.core.logging import configure_logging
+from voxguard.core.exceptions import (
+    ConflictError,
+    DatabaseOperationError,
+    DomainValidationError,
+    EntityNotFoundError,
+    InvalidStateTransitionError,
+)
+from voxguard.core.logging import configure_logging, get_correlation_id
+from voxguard.db.session import create_db_engine, create_session_factory
 
 logger = logging.getLogger(__name__)
 
 
 def _register_exception_handlers(app: FastAPI) -> None:
-    """Register clean JSON exception handlers for the application."""
+    """Register clean JSON exception handlers for domain, validation, and server errors."""
 
     @app.exception_handler(HTTPException)
     async def http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
@@ -32,7 +42,63 @@ def _register_exception_handlers(app: FastAPI) -> None:
     ) -> JSONResponse:
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            content={"detail": "Request validation error", "errors": exc.errors()},
+            content={
+                "detail": "Request validation error",
+                "correlation_id": get_correlation_id(),
+                "errors": exc.errors(),
+            },
+        )
+
+    @app.exception_handler(DomainValidationError)
+    async def domain_validation_handler(
+        _request: Request, exc: DomainValidationError
+    ) -> JSONResponse:
+        logger.warning(
+            "Domain validation failed",
+            extra={"event": "domain.validation_error", "error": exc.message},
+        )
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={"detail": exc.message, "correlation_id": get_correlation_id()},
+        )
+
+    @app.exception_handler(EntityNotFoundError)
+    async def not_found_handler(_request: Request, exc: EntityNotFoundError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={"detail": exc.message, "correlation_id": get_correlation_id()},
+        )
+
+    @app.exception_handler(ConflictError)
+    async def conflict_handler(_request: Request, exc: ConflictError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"detail": exc.message, "correlation_id": get_correlation_id()},
+        )
+
+    @app.exception_handler(InvalidStateTransitionError)
+    async def invalid_transition_handler(
+        _request: Request, exc: InvalidStateTransitionError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"detail": exc.message, "correlation_id": get_correlation_id()},
+        )
+
+    @app.exception_handler(DatabaseOperationError)
+    async def database_error_handler(
+        _request: Request, exc: DatabaseOperationError
+    ) -> JSONResponse:
+        logger.error(
+            "Database operation failed",
+            extra={
+                "event": "database.error",
+                "error_type": exc.details.get("error_type", "DatabaseOperationError"),
+            },
+        )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Database operation failed", "correlation_id": get_correlation_id()},
         )
 
     @app.exception_handler(Exception)
@@ -44,7 +110,11 @@ def _register_exception_handlers(app: FastAPI) -> None:
         )
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    engine: Engine | None = None,
+) -> FastAPI:
     """Create and configure the VoxGuard FastAPI application."""
     resolved_settings = settings if settings is not None else get_settings()
     secrets = (
@@ -54,17 +124,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     configure_logging(log_level=resolved_settings.log_level, secrets=secrets)
 
+    owns_engine = engine is None
+    db_engine = engine if engine is not None else create_db_engine(resolved_settings.database_url)
+    session_factory = create_session_factory(db_engine)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         logger.info(
-            "Starting %s v%s (env=%s, groq_configured=%s)",
+            "Starting %s v%s",
             resolved_settings.app_name,
             __version__,
-            resolved_settings.app_env,
-            resolved_settings.has_groq_api_key,
+            extra={
+                "event": "app.startup",
+                "environment": resolved_settings.app_env,
+                "groq_configured": resolved_settings.has_groq_api_key,
+            },
         )
         yield
-        logger.info("Shutting down %s", resolved_settings.app_name)
+        logger.info(
+            "Shutting down %s",
+            resolved_settings.app_name,
+            extra={"event": "app.shutdown"},
+        )
+        if owns_engine:
+            db_engine.dispose()
 
     application = FastAPI(
         title=resolved_settings.app_name,
@@ -72,9 +155,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         debug=resolved_settings.debug,
         lifespan=lifespan,
     )
+    application.state.engine = db_engine
+    application.state.session_factory = session_factory
     application.dependency_overrides[get_settings] = lambda: resolved_settings
+    application.add_middleware(CorrelationIdMiddleware)
     _register_exception_handlers(application)
     application.include_router(health_router)
+    application.include_router(calls_router)
+    application.include_router(audit_jobs_router)
     return application
 
 

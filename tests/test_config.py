@@ -31,7 +31,7 @@ def test_configuration_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.debug is True
     assert settings.groq_api_key is None
     assert settings.has_groq_api_key is False
-    assert settings.groq_llm_model == "llama-3.3-70b-versatile"
+    assert settings.groq_llm_model == "openai/gpt-oss-120b"
     assert settings.groq_stt_model == "whisper-large-v3-turbo"
     assert settings.database_url == "sqlite:///./voxguard.db"
     assert settings.redis_url == "redis://localhost:6379/0"
