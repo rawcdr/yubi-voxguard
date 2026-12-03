@@ -1,49 +1,46 @@
 # Yubi Engineering Campus Challenge — Technical Submission
 
-> **Status:** Phases 0–6 Complete (Domain Foundation, Audio Ingestion, Deterministic Rules, LLM-as-a-Judge, Distributed Async Queue, and Operations Dashboard UI).
+> **Repository:** <https://github.com/rawcdr/yubi-voxguard> (`main`)  
+> **Problem Statement:** Problem Statement 4 — AI Voice Agent Safety & Invariant Verification  
+> **Status:** Complete (Phases 0–7 Verified)
 
-## 1. Project & Team Overview
+## 1. Problem Motivation & Objectives
 
-- **Project Name:** VoxGuard
-- **Problem Statement:** Problem Statement 4 – AI Voice Agent Safety & Invariant Verification
-- **Repository:** `yubi-voxguard`
+Autonomous financial voice agents operating at high call volumes introduce operational, compliance, and security risks: requesting OTPs/PINs, leaking card or tax identifiers, promising guaranteed credit approvals, fabricating settlement statuses, or obeying user prompt injections. Manually sampling recordings misses rare failures. **VoxGuard** provides a reproducible validation framework combining fast deterministic rules, grounded semantic LLM judging, durable asynchronous execution, and operator audit visibility.
 
-## 2. Problem Understanding & Target Scale
+## 2. Architecture Overview
 
-- **Objective:** Continuously audit autonomous voice agents at a target scale of `100,000` daily calls (`1.157 calls/sec` sustained average, `5.79 calls/sec` at `5x` burst), combining sub-5ms deterministic policy checks with LLM semantic analysis without blocking ingestion APIs.
-- **Phases 0–6 Completed:** FastAPI foundation, idempotent call ingestion, FFmpeg + Groq STT (`whisper-large-v3-turbo`), ReDoS-safe deterministic rules, hybrid LLM-as-a-Judge (`openai/gpt-oss-120b`), distributed PostgreSQL/Redis/Celery async orchestration, and Nginx-served React Operations Dashboard (`:8080`).
+VoxGuard cleanly separates API routing, domain invariants, schema validation, repository persistence, evaluation/job services, Celery workers, and the React operations frontend:
 
-## 3. System Architecture
+- **Ingestion & Audio Pipeline:** Idempotent `POST /api/v1/calls` and multipart `POST /api/v1/calls/{id}/audio` endpoints validate formats via magic-byte sniffing, normalize recordings with FFmpeg inside temporary request-scoped directories deleted in `finally`, transcribe via Groq Whisper (`whisper-large-v3-turbo`), and persist UTC-aligned turns (`0001`–`0005` Alembic migrations).
+- **Deterministic Engine (`sub-5ms`):** ReDoS-validated regex, speaker-aware patterns, keyword exclusions, and multi-turn conversation rules evaluate `default_pack.json` (**demonstration rulesets only**, never proprietary Yubi policies). Every violation binds exact turn character offsets (`turn.content[char_start:char_end] == evidence`).
+- **LLM Semantic Judge:** Optional `combined` mode runs `GroqLLMJudgeProvider` (`openai/gpt-oss-120b`) with transcripts isolated JSON-encoded inside `<UNTRUSTED_TRANSCRIPT>` delimiters. Findings undergo strict Pydantic validation (`extra="forbid"`), registered policy/severity checks, and exact offset matching. Deterministic findings cannot be erased or downgraded; semantic outages fail closed as `partial` (`score=0.0`), never `passed`.
+- **Async Outbox & Workers:** `POST /evaluation-jobs` atomically writes `EvaluationJob` and `OutboxEvent` rows in PostgreSQL 16 before publishing `{job_id, correlation_id}` over Redis 7 to JSON-only Celery workers. Atomic DB leases enforce **at-least-once delivery with idempotent execution**, outbox exhaustion marks jobs `failed` (`outbox_exhausted`) for safe replay, and Beat sweeps recover expired crashed worker leases. Celery children isolate DB/Redis pools per prefork process.
+- **Operations Dashboard (`:8080`):** Containerized React 19 / TypeScript / Vite 6 SPA proxied by Nginx (`docker-compose.yml`), surfacing 6 views (`Overview`, `Evaluation Jobs`, `Job Detail`, `Violations`, `Workers & Infra`, `Policies`) with `<=160`-char minimized evidence snippets and zero raw transcripts. Protected operational endpoints enforce HMAC-SHA256 `HttpOnly; SameSite=Strict` cookies, server-side logout token revocation, login brute-force lockout (`429`), Origin/Referer + `X-CSRF-Token` validation, secret rotation support, and fail-fast `APP_ENV=production` startup checks. *(Single-operator demo auth only; enterprise deployments require OIDC/SSO + TLS with `DASHBOARD_COOKIE_SECURE=true`.)*
 
-- **Production Infrastructure (`docker-compose.yml`):** Orchestrates `postgres:16-alpine` (internal network, persistent volume), `redis:7-alpine` (authenticated), Alembic `migrate` (`0001`–`0005`), non-root `api`, scalable JSON-only Celery `worker` pool, Beat `dispatcher`, and Nginx `dashboard` UI (`:8080`).
-- **Transactional Outbox & Worker Safety:** `POST /api/v1/calls/{call_id}/evaluation-jobs` commits `EvaluationJob(queued)` and `OutboxEvent(pending)` atomically in PostgreSQL before Redis publish. Outbox exhaustion marks jobs `failed` (`outbox_exhausted`) for safe replay, and Celery workers initialize DB/Redis clients cleanly per prefork child.
-- **Operations Dashboard & Auth:** React/TypeScript SPA provides 6 views (`Overview`, `Evaluation Jobs`, `Job Detail`, `Violations`, `Workers & Infra`, `Policies`) backed by `/api/v1/dashboard/*` with HMAC-SHA256 `HttpOnly` session cookies (`DASHBOARD_AUTH_REQUIRED`), restrictive CORS, and zero secrets or `localStorage` tokens. Non-local deployments require HTTPS with `DASHBOARD_COOKIE_SECURE=true`.
-- **Delivery Semantics:** Provides **at-least-once delivery with idempotent execution** via atomic conditional DB job leases (`worker_id` + `lease_expires_at`) and unique `(call_id, idempotency_key)` constraints.
+## 3. Verification, Benchmarks & Limitations
 
-## 4. Safety Invariants & Verification Methodology
+- **Test Coverage:** `147 passed, 3 skipped` in default deterministic CI (`ruff`, `mypy`, Vite/Vitest `5 passed` + secret scan); live PostgreSQL 16 + Redis 7 integration (`2 passed`) and live Groq E2E probe verified separately with explicit environment flags. Covers audio validation, adversarial categories A–F (sensitive info, commitments, claims, prompt injections, evidence integrity, state invariants), and DB/Redis/worker crash recovery.
+- **Measured Local Benchmarks (`Windows 11`, `12` CPUs):**
+  - Call Ingestion (SQLite HTTP): `110.1 calls/sec` (`p50=8.69ms`, `p99=20.82ms`).
+  - Deterministic Engine (SQLite): `203.2 evals/sec` (`mean=4.92ms`, `p99=6.24ms`); 20-call adversarial baseline: `Precision=1.0000`, `Recall=0.8571`, `F1=0.9231` (explicit deterministic gaps on paraphrased prompts recovered by combined semantic layer in 16-sample mock benchmark: `F1=1.0000` — **not** production validation).
+  - Live Groq Single Probe (`openai/gpt-oss-120b`): `2649.33ms`.
+  - Dashboard API (SQLite, 40 reqs/route): `overview` `p50=10.971ms` / `p99=18.76ms`; `0` errors.
+  - Docker Compose Async (`60` calls, `8` concurrent clients, `4` worker processes): `60/60` completed (`0%` failure), `8.71 jobs/sec`, `e2e p50=36.84ms` / `p99=433.98ms`.
+- **100k Calls/Day Target Math:** `100,000 calls/day` equals `1.157 calls/sec` average (`~5.79 calls/sec` at `5x` burst). At `~2.3s` per LLM judge request, mathematical concurrency reaches `>=14` active LLM requests before retry overhead, Groq RPM/TPM quotas, queue headroom, multi-node PostgreSQL sizing, and alerting. Current single-host Compose benchmarks do **not** prove `100,000`-call/day production capacity.
 
-- **Authoritative State Machine:** Jobs follow DB-enforced transitions (`queued -> dispatched -> running -> completed | retrying | failed | cancelled`). Retryable LLM failures (`timeout`, `rate_limited`, `upstream_unavailable`) trigger exponential backoff; permanent failures fail fast; Beat sweeps recover crashed `running` worker leases.
-- **Deterministic Primacy & Fail-Closed Guarantee:** Deterministic findings are persisted and linked on `evaluation_id` even when semantic evaluation fails or retries. Semantic errors yield `PARTIAL` (`score=0.0`), never `PASSED`.
-- **Prompt & Data Hygiene:** Transcripts stay isolated in PostgreSQL and inside `<UNTRUSTED_TRANSCRIPT>` delimiters during LLM inference; Redis carries only `{job_id, correlation_id}`; dashboard findings minimize evidence to `<= 160`-char snippets and omit full transcripts.
-- **Confidence Note:** `confidence` values in `[0.0, 1.0]` are bounded heuristic signals, not calibrated statistical probabilities.
+## 4. Tech Stack & Quick Start
 
-## 5. Scalability & Throughput Results
+Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2, Alembic, PostgreSQL 16, Redis 7, Celery 5, Groq SDK, FFmpeg, React 19, TypeScript, Vite 6, Nginx, Docker Compose, `uv`, `pytest`, `vitest`, `ruff`, `mypy`.
 
-- **Phase 5 Compose Load Test (`2` Celery workers x `4` concurrency, PostgreSQL 16 + Redis 7, `scripts/benchmark_async.py`):**
-  - `100` concurrent async deterministic calls (`10` clients): **`100/100` completed (`0` failures)**, submit throughput `11.06 calls/sec`, worker completion **`9.83 jobs/sec`**, queue wait `p50=26.9 ms` (`p95=548.4 ms`), E2E latency `p50=51.2 ms` (`p95=781.6 ms`, `p99=863.8 ms`).
-  - `2` live async `combined` Groq jobs (`openai/gpt-oss-120b`): **`2/2` completed**, E2E `p50=1248.9 ms` (`1.01 jobs/sec`).
-- **Prior Local Baselines:** Call ingestion `287.7 calls/sec` (SQLite), Audio/mock STT `28.9 calls/sec`, Deterministic rule accuracy on adversarial set `P=1.0000, R=0.8571, F1=0.9231`, Combined semantic dataset (mocked LLM) `P=1.0000, R=1.0000, F1=1.0000`.
+Run locally from a fresh clone:
 
-## 6. Tech Stack & Implementation Details
+```powershell
+Copy-Item .env.example .env  # set DB/Redis/Dashboard secrets & optional GROQ_API_KEY
+docker compose up -d --build --wait
+# Open http://127.0.0.1:8080 | Demo guide: docs/demo-script.md
+```
 
-- - Python 3.13.14, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x, Alembic (`0001`–`0005`), PostgreSQL 16 (`psycopg` v3), Redis 7, Celery 5 (`celery[redis]`, JSON-only), `groq` SDK, FFmpeg, React 19, TypeScript, Vite 6, Nginx, Docker Compose, `pytest`, `vitest`, `ruff`, `mypy`.
-- Operational endpoints: `/health/live`, `/health/ready` (DB + Redis + worker heartbeats), `/api/v1/ops/status`, and Prometheus `/metrics`.
+## 5. AI Assistance Disclosure & Audit Log
 
-## 7. Trade-offs, Bottlenecks & Future Work
-
-- **100k Calls/Day Bottleneck:** While Postgres+Redis deterministic processing exceeds `5.79 calls/sec` (`5x` burst), full `combined` LLM judging (~1.25–2.32s/call) requires `>=12` concurrent LLM worker slots plus Groq RPM/TPM headroom (`~350 RPM` burst) or selective deterministic triage.
-- **Auth Scope Note:** Dashboard HMAC cookie auth is a lightweight single-operator demo guard; enterprise deployments should front VoxGuard with OIDC/SSO + TLS (`DASHBOARD_COOKIE_SECURE=true`).
-
-## 8. Setup & Reproduction Instructions
-
-See [README.md](./README.md) for `docker compose up -d --build`, migrations, async job APIs, benchmarks, and `pytest` verification.
+AI coding assistance was used iteratively across Phases 0–7 for architectural scaffolding, boilerplate, test expansion, and documentation drafting. Every requirement, security invariant, schema contract, and benchmark result was independently verified by running `ruff`, `mypy`, `pytest`, `vitest`, headless browser checks, clean-DB migrations, and live Docker Compose stacks on the committed code.

@@ -4,7 +4,7 @@
 
 VoxGuard is a production-oriented validation framework designed to continuously audit autonomous voice agents operating at a target scale of 100,000 daily calls, detecting policy violations and safety breaches.
 
-> **Current Phase:** **Phase 6 (Operations Dashboard & Monitoring UI)** — Adds a containerized React + TypeScript + Vite monitoring dashboard served via Nginx (`:8080`), protected `/api/v1/dashboard/*` aggregation APIs, HMAC-SHA256 `HttpOnly` operator session cookie authentication, restrictive CORS, data-minimized violation snippet inspection (`<= 160` chars, never full transcripts), per-child Celery worker resource lifecycle hardening, outbox exhaustion recovery, and hardened Docker Compose defaults.
+> **Current Phase:** **Phase 7 Complete — Adversarial Verification, Security Hardening & Submission Readiness** — Establishes E2E verified lifecycle (`test_e2e_lifecycle.py`), expanded adversarial categories A–F (`test_adversarial_phase7.py`), queue/DB resilience (`test_queue_resilience_phase7.py`), consistent endpoint auth, logout revocation, login lockout, CSRF Origin/`X-CSRF-Token` checks, secret rotation, `APP_ENV=production` startup guards (`docker-compose.prod.yml`), reproducible benchmarks, [Demo Script](./docs/demo-script.md), and [UI Screenshots](./docs/screenshots/).
 
 ---
 
@@ -189,17 +189,18 @@ VoxGuard uses **at-least-once delivery with idempotent execution** via a transac
 - **Configured Safety Policies (`/policies`):** Read-only inspection of versioned demonstration rulesets (`default_pack.json`).
 - **Auto-Refresh Controls:** Configurable client polling (`15s` default, `5s`, `30s`, or `Paused`) plus manual refresh.
 
-### Dashboard Endpoints & Security Model
+### Dashboard Endpoints, API Protection & Security Hardening
 
-- `GET /api/v1/dashboard/auth/session`, `POST /api/v1/dashboard/auth/login`, `POST /api/v1/dashboard/auth/logout` — Operator authentication state, constant-time login verifying credentials into a signed HMAC-SHA256 `HttpOnly; SameSite=Strict` session cookie, and logout cookie clearing.
-- `GET /api/v1/dashboard/overview` — KPIs, severity/job distributions, hourly timeline, and recent violation snippets.
-- `GET /api/v1/dashboard/evaluation-jobs` & `GET /api/v1/dashboard/evaluation-jobs/{job_id}` — Cross-call job search and per-job outbox + evaluation drill-down.
-- `GET /api/v1/dashboard/violations` — Paginated data-minimized violation snippets (`evidence` truncated to `160` characters).
-- **Security & Auth Limitations:**
-  - Never stores passwords or tokens in `localStorage`/`sessionStorage`; frontend Vite bundles contain zero server secrets.
-  - Non-local or production deployments **must** terminate TLS at a reverse proxy and set `DASHBOARD_COOKIE_SECURE=true`, strong unique `DASHBOARD_ADMIN_PASSWORD` / `DASHBOARD_SESSION_SECRET`, and explicit `CORS_ALLOWED_ORIGINS`.
-  - Auth is a lightweight single-operator HMAC session mechanism suitable for challenge/demo triage — not an enterprise multi-tenant RBAC/OIDC identity provider.
-  - Note: in `APP_ENV=development` (default local runs), `DASHBOARD_AUTH_REQUIRED` defaults to `false` (`open_local_demo`) unless explicitly set to `true`; in Docker Compose it is enabled by default (`DASHBOARD_AUTH_REQUIRED=true`).
+- **Consistent Endpoint Protection:** When authentication is enforced (`DASHBOARD_AUTH_REQUIRED=true` in Compose/production or `DASHBOARD_ADMIN_PASSWORD` set), all operational REST routes (`/api/v1/calls*`, `/api/v1/evaluation-jobs*`, `/api/v1/violations*`, `/api/v1/audit-jobs*`, `/api/v1/policies*`, `/api/v1/ops/status`, `/api/v1/dashboard/*` excluding `/auth/*`) require an authenticated operator cookie so logged-out users cannot bypass dashboard protections via alternate REST routes. Public probes remain restricted to `/health`, `/health/live`, `/health/ready`, `/metrics` (internal port `8000`, not proxied by dashboard Nginx), and `/api/v1/dashboard/auth/{session,login,logout}`.
+- **Session, Revocation, Lockout & CSRF:**
+  - `POST /api/v1/dashboard/auth/login` enforces sliding-window brute-force lockout (`429 Too Many Requests` + `Retry-After`) and issues `HttpOnly; SameSite=Strict` `voxguard_session` cookie + readable `voxguard_csrf` cookie.
+  - `POST /api/v1/dashboard/auth/logout` revokes tokens server-side (Redis + bounded in-memory fallback) so captured logged-out cookies immediately return `401`.
+  - State-changing endpoints enforce `Sec-Fetch-Site`, `Origin`/`Referer`, and double-submit `X-CSRF-Token` validation against `CORS_ALLOWED_ORIGINS`.
+  - Supports HMAC signing secret rotation via `DASHBOARD_SESSION_PREVIOUS_SECRETS`.
+  - **Fail-Fast Production Startup (`APP_ENV=production`):** Rejects startup if `DEBUG=true`, auth disabled, `DASHBOARD_COOKIE_SECURE=false`, weak/default passwords, short (`<32`-char) session secret, or wildcard `"*"` CORS. Use [docker-compose.prod.yml](./docker-compose.prod.yml) behind TLS termination.
+- **Security Scope Note:** Auth is a lightweight single-operator HMAC cookie guard for demonstration/single-team triage — not multi-tenant RBAC/SSO. Zero passwords or tokens exist in browser storage or Vite JS bundles.
+
+**Visual Reference (`docs/screenshots/`):** See [Overview](./docs/screenshots/01_overview.png), [Jobs](./docs/screenshots/02_evaluation_jobs.png), [Job Detail](./docs/screenshots/03_job_detail.png), [Violations](./docs/screenshots/04_violation_findings.png), [Infrastructure](./docs/screenshots/05_workers_infrastructure.png), [Policies](./docs/screenshots/06_policies.png), and [Mobile](./docs/screenshots/07_mobile_overview.png).
 
 ---
 
@@ -215,39 +216,51 @@ VoxGuard uses **at-least-once delivery with idempotent execution** via a transac
 ## Testing, Benchmarks & Code Quality
 
 ```bash
+uv sync --locked
 uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src scripts alembic
-uv run python scripts/benchmark_evaluation.py
-uv run python scripts/benchmark_semantic.py
-uv run python scripts/benchmark_semantic.py --live
-uv run python scripts/benchmark_async.py --calls 100 --concurrency 10
+uv run python scripts/benchmark_ingestion.py
 uv run python scripts/benchmark_transcription.py
+uv run python scripts/benchmark_evaluation.py
+uv run python scripts/benchmark_semantic.py --live
+uv run python scripts/benchmark_dashboard.py
+uv run python scripts/benchmark_async.py --api-url http://127.0.0.1:8000 --calls 60 --concurrency 8 --password "$DASHBOARD_ADMIN_PASSWORD"
 
-# Frontend quality gates (requires Node.js 20/22 or Docker node:22-alpine)
+# Frontend quality gates (Node.js 22 or docker node:22-alpine)
 cd frontend && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
 ---
 
-## Docker & Docker Compose (Full Phase 6 Stack)
+## Fresh-Clone Docker Compose Quick Start (Windows PowerShell & Linux/macOS)
 
-Before running `docker compose`, export or set the required secrets in `.env` (never commit real secrets):
-`POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `DASHBOARD_ADMIN_PASSWORD`, `DASHBOARD_SESSION_SECRET` (plus `GROQ_API_KEY` for live STT/LLM).
+Before running `docker compose`, copy `.env.example` to `.env` and export non-default secrets (PostgreSQL/Redis are internal-only in base `docker-compose.yml` unless `docker-compose.dev.yml` is included):
+
+```powershell
+# PowerShell (local Compose HTTP access at http://127.0.0.1:8080)
+Copy-Item .env.example .env
+$env:POSTGRES_USER = "voxguard"
+$env:POSTGRES_PASSWORD = "replace-with-strong-pg-password"
+$env:REDIS_PASSWORD = "replace-with-strong-redis-password"
+$env:DASHBOARD_ADMIN_USERNAME = "operator"
+$env:DASHBOARD_ADMIN_PASSWORD = "replace-with-strong-operator-pass"
+$env:DASHBOARD_SESSION_SECRET = "replace-with-32plus-char-random-hmac-signing-secret"
+
+docker compose up -d --build --wait
+Invoke-RestMethod "http://127.0.0.1:8000/health/ready?require_worker=true"
+# Open http://127.0.0.1:8080 | Walkthrough: docs/demo-script.md
+```
+
+For TLS production overlay (`APP_ENV=production`, `DASHBOARD_COOKIE_SECURE=true`, explicit HTTPS `CORS_ALLOWED_ORIGINS`):
 
 ```bash
-# Start full stack (PostgreSQL, Redis, migrations, API, Celery worker, Beat dispatcher, Nginx dashboard)
-# Include docker-compose.dev.yml only when local host access to DB (:5432) / Redis (:6379) is needed
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
 
-# Optional: scale Celery workers concurrently
-docker compose up -d --scale worker=2
+Stop cleanly (add `-v` to wipe persistent volumes):
 
-# Verify readiness and open the Operations Dashboard UI
-curl http://127.0.0.1:8000/health/ready?require_worker=true
-# Open http://127.0.0.1:8080 in your browser (sign in with DASHBOARD_ADMIN_USERNAME / DASHBOARD_ADMIN_PASSWORD)
-
-# Stop stack cleanly (add -v to remove persistent Postgres/Redis volumes)
-docker compose -f docker-compose.yml -f docker-compose.dev.yml down -v
+```bash
+docker compose down -v
 ```

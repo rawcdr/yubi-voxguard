@@ -1,10 +1,10 @@
-# VoxGuard Architecture (Phase 6: Operations Dashboard, Async Queue & Scalability)
+# VoxGuard Architecture (Phases 0–7: Production Hardening, Dashboard & Async Pipeline)
 
-## 1. Phase 5–6 Overview
+## 1. System Overview
 
 Phase 5 transitions VoxGuard's safety evaluation from synchronous request-bound execution into an asynchronous, durable distributed pipeline backed by **PostgreSQL 16** (`psycopg` v3), **Redis 7**, **Celery** (JSON-only serialization), and a **transactional outbox** (`outbox_events` + `evaluation_jobs`, Alembic `0005`). Synchronous endpoints remain backward compatible.
 
-Phase 6 adds an **Operations Dashboard & Monitoring UI** (`frontend/` React 19 + TypeScript + Vite 6 + Nginx `1.27-alpine` container), protected `/api/v1/dashboard/*` aggregation routes, HMAC-SHA256 `HttpOnly` cookie operator authentication, restrictive CORS, outbox exhaustion recovery, and Celery child-process lifecycle isolation.
+Phase 6 adds an **Operations Dashboard & Monitoring UI** (`frontend/` React 19 + TypeScript + Vite 6 + Nginx `1.27-alpine` container) with data-minimized aggregations. Phase 7 hardens endpoint auth parity, server-side logout revocation, login lockout, CSRF Origin/`X-CSRF-Token` checks, secret rotation, and `APP_ENV=production` startup guards.
 
 ---
 
@@ -47,38 +47,44 @@ EvaluationJobWorkerService (opens/closes fresh SQLAlchemy Session per task)
 
 ---
 
-## 4. Scalability Benchmark Methodology & 100k Calls/Day Analysis
+## 4. Scalability Benchmark Results & 100k Calls/Day Capacity Analysis
 
-Measured against the live local Docker Compose stack (`postgres:16-alpine`, `redis:7-alpine`, `api`, `dispatcher`, and `2` scaled `celery` worker containers x `4` concurrency = `8` worker processes on Windows 11, 12-core host) using `scripts/benchmark_async.py`:
+Measured locally on **Windows 11 (`12` CPUs, Python `3.13.14`)** across Phase 7 verified benchmark scripts:
 
-| Workload | Calls | Concurrency | Completed / Failed | Submit Throughput | Completion Throughput | Queue Wait (p50 / p95) | E2E Latency (p50 / p95 / p99) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Async Deterministic (Postgres+Redis+Celery) | `100` | `10` | `100 / 0` (`0%` fail) | `11.06 calls/s` | `9.83 jobs/s` | `26.9 ms / 548.4 ms` | `51.2 ms / 781.6 ms / 863.8 ms` |
-| Async Combined Live Groq (`openai/gpt-oss-120b`) | `2` | `2` | `2 / 0` (`0%` fail) | `4.64 calls/s` | `1.01 jobs/s` | `9.1 ms / 9.8 ms` | `1248.9 ms / 1466.8 ms / 1486.1 ms` |
+| Workload | Scope & Environment | Completed / Fail | Throughput | Mean / p50 / p95 / p99 Latency |
+|---|---|---:|---:|---:|
+| Call Ingestion (`benchmark_ingestion.py`) | `100` HTTP calls x `8` turns (SQLite TestClient) | `100 / 0` (`0%`) | `110.1 calls/s` | `9.08 / 8.69 / 10.39 / 20.82 ms` |
+| Audio + Mock STT (`benchmark_transcription.py`) | `50` synthetic 3s WAVs (`16kHz`, mock provider) | `50 / 0` (`0%`) | `22.3 calls/s` | `44.76 / 44.55 / 60.89 / — ms` |
+| Deterministic Eval (`benchmark_evaluation.py`) | `200` synthetic calls (SQLite) | `200 / 0` (`0%`) | `203.2 evals/s` | `4.92 / 4.87 / 5.59 / 6.24 ms` |
+| Combined Mock (`benchmark_semantic.py`) | `16` curated conversations (SQLite, mocked LLM) | `16 / 0` | — | `5.24 ms` median |
+| Live Groq Probe (`benchmark_semantic.py --live`) | Single call (`openai/gpt-oss-120b` live API) | `1 / 0` | — | `2649.33 ms` |
+| Dashboard API (`benchmark_dashboard.py`) | `40` reqs `/overview` (SQLite, `25` seeded calls) | `40 / 0` (`0%`) | — | `11.72 / 10.97 / 16.84 / 18.76 ms` |
+| Live Compose Async (`benchmark_async.py`) | `60` calls, `8` concurrent clients (`4` workers, PG16+Redis7) | `60 / 0` (`0%`) | `8.71 jobs/s` (`10.07/s` submit) | `84.61 / 36.84 / 401.66 / 433.98 ms` |
 
-### Explicit Capacity Calculations & Remaining Bottlenecks
+> **Dataset & Scale Disclaimer:** The `16`-conversation semantic dataset and local Compose throughput results measure single-host correctness and overhead only — they are **not** production validation and do **not** prove `100,000 calls/day` live LLM capacity.
 
-- **Target Volume Math:** `100,000 calls/day` equals `1.157 calls/sec` sustained average (`~5.79 calls/sec` at a `5x` peak burst).
-- **Deterministic Throughput Headroom:** Measured local multi-worker completion rate (`9.83 jobs/sec`) exceeds both sustained and `5x` burst volume on a single Docker Compose host.
-- **Combined LLM Bottleneck & Sizing:** Full `combined` semantic evaluation averages `~1.25s–2.32s` per Groq inference call; sustaining `5.79 calls/sec` peak burst with `~2.0s` mean LLM latency requires at least `ceil(5.79 * 2.0) = 12` concurrent async LLM worker slots **plus** sufficient upstream Groq RPM/TPM quota (~350 RPM peak burst). Applying semantic evaluation selectively (or asynchronously via worker autoscaling) remains essential for cost control at full scale.
-- **Local Single-Host Limits:** Local Compose benchmarks run API, DB, Redis, workers, and Nginx UI on shared CPU; multi-node Postgres/Redis isolation and dedicated external monitoring scraping remain deployment-level scaling steps.
+### Explicit 100k Calls/Day Mathematical Sizing
+
+- **Sustained & Burst Target:** `100,000 calls/day` = **`1.157 calls/sec`** sustained average (`~5.79 calls/sec` at `5x` burst).
+- **LLM Concurrency Requirement:** At **`2.3s`** observed live LLM latency per call, sustaining `5.79 calls/sec` burst mathematically requires at least **`ceil(5.79 * 2.3) = 14` concurrent LLM requests** *before* operational headroom.
+- **Additional Production Requirements:** Upstream Groq RPM/TPM quotas (plus retry multiplier), bounded retry amplification under provider throttling, queue backlog absorbency during outages, PostgreSQL connection/IOPS scaling, horizontal worker autoscaling, Prometheus/Alertmanager alerting, and selective deterministic triage so non-risky calls do not always incur full LLM latency.
 
 ---
 
-## 5. Phase 6 Operations UI, Auth & Hardening
+## 5. Operations UI, Auth & Security Hardening (Phases 6–7)
 
 ```text
-Browser (:8080) ──► Nginx dashboard container
+Browser (:8080) ──► Nginx dashboard container (security headers, no public /metrics)
                        ├── Static Vite SPA assets (/, /jobs, /violations, /infrastructure, /policies)
-                       └── Reverse proxy /api/ & /health/ ──► FastAPI (:8000) + CORS allowlist
+                       └── Reverse proxy /api/ & /health ──► FastAPI (:8000) + restrictive CORS
                                                                   │
-                                   Protected by HMAC-SHA256 HttpOnly; SameSite=Strict cookie
+                                 Protected across ALL /api/v1/* routes (except /auth/*):
+                                 HMAC-SHA256 HttpOnly cookie + JTI logout revocation
+                                 + login lockout (429) + Origin/Referer/X-CSRF-Token checks
                                                                   ▼
-                                               PostgreSQL (read-only aggregations) + Redis (worker heartbeats/queues)
+                                               PostgreSQL (minimized <=160c snippets) + Redis
 ```
 
-### Phase 6 Security, Privacy & Lifecycle Guarantees
-
-1. **Operator Cookie Auth & TLS Requirement:** When `DASHBOARD_AUTH_REQUIRED=true` (enforced by default in Docker Compose), `/api/v1/dashboard/{overview,evaluation-jobs,violations}`, `/api/v1/ops/status`, and `/api/v1/evaluation-jobs/{id}/retry` require an authenticated session. Credentials are verified constant-time and exchanged for an HMAC-SHA256 `HttpOnly; SameSite=Strict` cookie (`voxguard_session`). Zero credentials or tokens are placed in `localStorage`/`sessionStorage` or bundled frontend JS. Any non-local deployment **must** serve behind HTTPS with `DASHBOARD_COOKIE_SECURE=true` and explicit `CORS_ALLOWED_ORIGINS`. This lightweight single-operator auth is intended for challenge/demo triage rather than multi-tenant RBAC/SSO.
-2. **Data Minimization in Monitoring Views:** Dashboard SQL aggregations return metrics, lifecycle metadata, outbox dispatch diagnostics (`failure_origin: "dispatch" | "evaluation_provider"`), and truncated `<= 160`-char violation `evidence` snippets only — raw transcripts and unmasked call content are excluded.
-3. **Celery Prefork Isolation & Outbox Exhaustion Recovery:** Workers initialize DB engines and Redis clients safely per prefork child (`worker_process_init` / `worker_process_shutdown`) without sharing parent connections across `fork()`, and exhausted `outbox_events` mark linked `EvaluationJob` rows `failed` (`error_category="outbox_exhausted"`) so they remain observable and safely retryable rather than stranded `queued`.
+1. **Consistent Endpoint Protection & TLS Startup Checks:** Public routes are strictly `/health*`, internal `/metrics`, and `/api/v1/dashboard/auth/*`. Every `/api/v1/*` call, turn, job, violation, policy, ops, and retry endpoint requires authenticated cookie session when enforced. `APP_ENV=production` fails startup unless `DEBUG=false`, `DASHBOARD_AUTH_REQUIRED=true`, strong non-default password (`>=12` chars), `>=32`-char distinct session secret, `DASHBOARD_COOKIE_SECURE=true`, and non-wildcard `CORS_ALLOWED_ORIGINS` are configured ([docker-compose.prod.yml](../docker-compose.prod.yml)).
+2. **Auth Scope Notice:** Single-operator HMAC cookie auth is designed for demonstration/single-team operations; enterprise rollouts require OIDC/SSO and external TLS termination.
+3. **Celery Prefork Isolation & Outbox Exhaustion Recovery:** Workers isolate DB engines and Redis clients per prefork child (`worker_process_init` / `worker_process_shutdown`), and exhausted `outbox_events` transition linked `EvaluationJob` rows cleanly to `failed` (`outbox_exhausted`).
