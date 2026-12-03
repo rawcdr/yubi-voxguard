@@ -21,6 +21,18 @@ class SpeakerRole(StrEnum):
     AGENT = "agent"
     CUSTOMER = "customer"
     SYSTEM = "system"
+    UNKNOWN = "unknown"
+
+
+class AudioFormat(StrEnum):
+    """Supported audio container/codec formats for voice ingestion."""
+
+    WAV = "wav"
+    MP3 = "mp3"
+    M4A = "m4a"
+    OGG = "ogg"
+    FLAC = "flac"
+    WEBM = "webm"
 
 
 class AuditJobStatus(StrEnum):

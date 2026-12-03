@@ -22,6 +22,7 @@ def _compute_idempotency_hash(request: CallIngestRequest) -> str:
         "started_at": request.started_at.isoformat(),
         "ended_at": request.ended_at.isoformat() if request.ended_at is not None else None,
         "metadata": request.metadata,
+        "source": request.source,
         "turns": [
             {
                 "sequence_number": turn.sequence_number,
@@ -57,24 +58,29 @@ class CallIngestionService:
         # Validate pure domain invariants before touching persistence.
         now = utc_now()
         call_id = uuid4()
-        conversation_id = uuid4()
-        domain_turns = tuple(
-            ConversationTurn(
-                id=uuid4(),
-                call_id=call_id,
-                sequence_number=turn.sequence_number,
-                speaker=turn.speaker,
-                content=turn.content,
-                timestamp=turn.timestamp,
+        domain_turns: tuple[ConversationTurn, ...] = ()
+        conversation: Conversation | None = None
+
+        if request.turns:
+            conversation_id = uuid4()
+            domain_turns = tuple(
+                ConversationTurn(
+                    id=uuid4(),
+                    call_id=call_id,
+                    sequence_number=turn.sequence_number,
+                    speaker=turn.speaker,
+                    content=turn.content,
+                    timestamp=turn.timestamp,
+                )
+                for turn in request.turns
             )
-            for turn in request.turns
-        )
-        conversation = Conversation(
-            id=conversation_id,
-            call_id=call_id,
-            turns=domain_turns,
-            created_at=now,
-        )
+            conversation = Conversation(
+                id=conversation_id,
+                call_id=call_id,
+                turns=domain_turns,
+                created_at=now,
+            )
+
         call = Call(
             id=call_id,
             external_call_id=request.external_call_id,
@@ -84,7 +90,7 @@ class CallIngestionService:
             metadata=dict(request.metadata),
             conversation=conversation,
             idempotency_hash=payload_hash,
-            turn_count=conversation.turn_count,
+            turn_count=len(domain_turns),
             created_at=now,
             updated_at=now,
         )

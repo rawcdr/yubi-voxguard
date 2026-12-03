@@ -56,6 +56,7 @@ def test_alembic_upgrade_and_downgrade_roundtrip(tmp_path: Path) -> None:
             "policies",
             "violations",
             "evaluation_results",
+            "transcription_records",
         }.issubset(tables)
     finally:
         engine.dispose()

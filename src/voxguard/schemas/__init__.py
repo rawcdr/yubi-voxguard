@@ -10,8 +10,15 @@ from voxguard.schemas.call import (
     TurnResponse,
 )
 from voxguard.schemas.common import ErrorResponse, PaginatedCallsResponse
+from voxguard.schemas.transcription import (
+    AudioIngestionResponse,
+    TranscriptionMetadataSchema,
+    TranscriptionResultSchema,
+    TranscriptSegmentSchema,
+)
 
 __all__ = [
+    "AudioIngestionResponse",
     "AuditJobResponse",
     "CallIngestRequest",
     "CallIngestResponse",
@@ -19,6 +26,9 @@ __all__ = [
     "CallTurnsResponse",
     "ErrorResponse",
     "PaginatedCallsResponse",
+    "TranscriptSegmentSchema",
+    "TranscriptionMetadataSchema",
+    "TranscriptionResultSchema",
     "TurnIngestRequest",
     "TurnResponse",
 ]

@@ -8,6 +8,7 @@ from voxguard.db.models import (
     ConversationTurnORM,
     EvaluationResultORM,
     PolicyORM,
+    TranscriptionRecordORM,
     ViolationORM,
 )
 from voxguard.db.session import create_db_engine, create_session_factory
@@ -20,6 +21,7 @@ __all__ = [
     "ConversationTurnORM",
     "EvaluationResultORM",
     "PolicyORM",
+    "TranscriptionRecordORM",
     "UTCDateTime",
     "ViolationORM",
     "create_db_engine",

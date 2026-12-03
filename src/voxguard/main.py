@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine
@@ -14,11 +15,15 @@ from voxguard.api.middleware import CorrelationIdMiddleware
 from voxguard.api.routes import audit_jobs_router, calls_router, health_router
 from voxguard.core.config import Settings, get_settings
 from voxguard.core.exceptions import (
+    AudioProcessingError,
     ConflictError,
     DatabaseOperationError,
     DomainValidationError,
     EntityNotFoundError,
     InvalidStateTransitionError,
+    PayloadTooLargeError,
+    TranscriptionProviderError,
+    UnsupportedMediaError,
 )
 from voxguard.core.logging import configure_logging, get_correlation_id
 from voxguard.db.session import create_db_engine, create_session_factory
@@ -45,7 +50,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
             content={
                 "detail": "Request validation error",
                 "correlation_id": get_correlation_id(),
-                "errors": exc.errors(),
+                "errors": jsonable_encoder(exc.errors()),
             },
         )
 
@@ -82,6 +87,54 @@ def _register_exception_handlers(app: FastAPI) -> None:
     ) -> JSONResponse:
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
+            content={"detail": exc.message, "correlation_id": get_correlation_id()},
+        )
+
+    @app.exception_handler(UnsupportedMediaError)
+    async def unsupported_media_handler(
+        _request: Request, exc: UnsupportedMediaError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            content={"detail": exc.message, "correlation_id": get_correlation_id()},
+        )
+
+    @app.exception_handler(PayloadTooLargeError)
+    async def payload_too_large_handler(
+        _request: Request, exc: PayloadTooLargeError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            content={"detail": exc.message, "correlation_id": get_correlation_id()},
+        )
+
+    @app.exception_handler(AudioProcessingError)
+    async def audio_processing_handler(
+        _request: Request, exc: AudioProcessingError
+    ) -> JSONResponse:
+        logger.warning(
+            "Audio processing failed",
+            extra={"event": "audio.processing_error", "error": exc.message},
+        )
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={"detail": exc.message, "correlation_id": get_correlation_id()},
+        )
+
+    @app.exception_handler(TranscriptionProviderError)
+    async def transcription_provider_handler(
+        _request: Request, exc: TranscriptionProviderError
+    ) -> JSONResponse:
+        logger.error(
+            "Transcription provider failure",
+            extra={
+                "event": "transcription.provider_error",
+                "error_code": exc.error_code,
+                "status_code": exc.status_code,
+            },
+        )
+        return JSONResponse(
+            status_code=exc.status_code,
             content={"detail": exc.message, "correlation_id": get_correlation_id()},
         )
 

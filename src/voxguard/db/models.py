@@ -67,6 +67,11 @@ class CallORM(Base):
         back_populates="call",
         cascade="all, delete-orphan",
     )
+    transcription_record: Mapped["TranscriptionRecordORM | None"] = relationship(
+        back_populates="call",
+        cascade="all, delete-orphan",
+        uselist=False,
+    )
 
 
 class ConversationORM(Base):
@@ -117,6 +122,10 @@ class ConversationTurnORM(Base):
     speaker: Mapped[str] = mapped_column(String(32), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     timestamp: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    start_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    end_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    speaker_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     conversation: Mapped[ConversationORM] = relationship(back_populates="turns")
     call: Mapped[CallORM] = relationship(back_populates="turns")
@@ -220,3 +229,32 @@ class EvaluationResultORM(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
     call: Mapped[CallORM] = relationship(back_populates="evaluation_results")
+
+
+class TranscriptionRecordORM(Base):
+    """Relational table storing normalized STT metadata and raw text for audio calls."""
+
+    __tablename__ = "transcription_records"
+    __table_args__ = (Index("ix_transcription_records_audio_sha256", "audio_sha256"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    call_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("calls.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    audio_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    language: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source_format: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    sample_rate_hz: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    channels: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    diarized: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    segment_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    raw_text: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+
+    call: Mapped[CallORM] = relationship(back_populates="transcription_record")

@@ -40,6 +40,10 @@ class ConversationTurn:
     speaker: SpeakerRole
     content: str
     timestamp: datetime
+    start_seconds: float | None = None
+    end_seconds: float | None = None
+    speaker_label: str | None = None
+    confidence: float | None = None
 
     def __post_init__(self) -> None:
         if self.sequence_number < 0:
@@ -55,6 +59,15 @@ class ConversationTurn:
                 "Turn content must not be empty or whitespace-only",
                 details={"sequence_number": self.sequence_number},
             )
+        if self.start_seconds is not None and self.start_seconds < 0.0:
+            raise DomainValidationError("Turn start_seconds must be non-negative")
+        if self.end_seconds is not None:
+            if self.end_seconds < 0.0:
+                raise DomainValidationError("Turn end_seconds must be non-negative")
+            if self.start_seconds is not None and self.end_seconds < self.start_seconds:
+                raise DomainValidationError("Turn end_seconds cannot be less than start_seconds")
+        if self.confidence is not None and not 0.0 <= self.confidence <= 1.0:
+            raise DomainValidationError("Turn confidence must be between 0.0 and 1.0")
         object.__setattr__(self, "timestamp", ensure_utc(self.timestamp, "turn.timestamp"))
 
 

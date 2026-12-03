@@ -1,8 +1,20 @@
 """Explicit mappers between SQLAlchemy ORM rows and pure domain entities."""
 
-from voxguard.db.models import AuditJobORM, CallORM, ConversationTurnORM
+from collections.abc import Sequence
+
+from voxguard.db.models import (
+    AuditJobORM,
+    CallORM,
+    ConversationTurnORM,
+    TranscriptionRecordORM,
+)
 from voxguard.domain.enums import AuditJobStatus, CallStatus, SpeakerRole
 from voxguard.domain.models import AuditJob, Call, Conversation, ConversationTurn
+from voxguard.domain.transcription import (
+    TranscriptionMetadata,
+    TranscriptionResult,
+    TranscriptSegment,
+)
 
 
 def turn_orm_to_domain(row: ConversationTurnORM) -> ConversationTurn:
@@ -14,6 +26,10 @@ def turn_orm_to_domain(row: ConversationTurnORM) -> ConversationTurn:
         speaker=SpeakerRole(row.speaker),
         content=row.content,
         timestamp=row.timestamp,
+        start_seconds=row.start_seconds,
+        end_seconds=row.end_seconds,
+        speaker_label=row.speaker_label,
+        confidence=row.confidence,
     )
 
 
@@ -53,4 +69,47 @@ def audit_job_orm_to_domain(row: AuditJobORM) -> AuditJob:
         created_at=row.created_at,
         updated_at=row.updated_at,
         error=row.error,
+    )
+
+
+def transcription_orm_to_domain(
+    record: TranscriptionRecordORM,
+    turns: Sequence[ConversationTurnORM],
+) -> TranscriptionResult:
+    """Reconstruct normalized TranscriptionResult from persisted record and turns."""
+    segments = tuple(
+        TranscriptSegment(
+            sequence_number=turn.sequence_number,
+            start_seconds=turn.start_seconds if turn.start_seconds is not None else 0.0,
+            end_seconds=(
+                turn.end_seconds
+                if turn.end_seconds is not None
+                else (turn.start_seconds if turn.start_seconds is not None else 0.0)
+            ),
+            text=turn.content,
+            speaker=SpeakerRole(turn.speaker),
+            speaker_label=turn.speaker_label,
+            confidence=turn.confidence,
+        )
+        for turn in sorted(turns, key=lambda item: item.sequence_number)
+    )
+    metadata = TranscriptionMetadata(
+        provider=record.provider,
+        model=record.model,
+        language=record.language,
+        duration_seconds=record.duration_seconds,
+        source_format=record.source_format,
+        sample_rate_hz=record.sample_rate_hz,
+        channels=record.channels,
+        diarized=record.diarized,
+        segment_count=record.segment_count,
+    )
+    return TranscriptionResult(
+        id=record.id,
+        call_id=record.call_id,
+        text=record.raw_text,
+        segments=segments,
+        metadata=metadata,
+        audio_sha256=record.audio_sha256,
+        created_at=record.created_at,
     )

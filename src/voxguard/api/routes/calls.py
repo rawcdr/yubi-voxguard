@@ -3,9 +3,9 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
 
-from voxguard.api.dependencies import get_ingestion_service
+from voxguard.api.dependencies import get_audio_transcription_service, get_ingestion_service
 from voxguard.domain.enums import CallStatus
 from voxguard.schemas.call import (
     AuditJobResponse,
@@ -16,6 +16,8 @@ from voxguard.schemas.call import (
     TurnResponse,
 )
 from voxguard.schemas.common import ErrorResponse, PaginatedCallsResponse
+from voxguard.schemas.transcription import AudioIngestionResponse, TranscriptionResultSchema
+from voxguard.services.audio_transcription_service import AudioTranscriptionService
 from voxguard.services.ingestion_service import CallIngestionService
 
 router = APIRouter(prefix="/api/v1/calls", tags=["Calls"])
@@ -102,4 +104,47 @@ def get_call_turns(
         external_call_id=call.external_call_id,
         turns=[TurnResponse.from_domain(turn) for turn in turns],
         total=len(turns),
+    )
+
+
+@router.post(
+    "/{call_id}/audio",
+    response_model=AudioIngestionResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        200: {"model": AudioIngestionResponse, "description": "Idempotent replay of audio"},
+        404: {"model": ErrorResponse, "description": "Call not found"},
+        409: {"model": ErrorResponse, "description": "Call already has conversation data"},
+        413: {"model": ErrorResponse, "description": "Audio file exceeds size limit"},
+        415: {"model": ErrorResponse, "description": "Unsupported audio format or codec"},
+        422: {"model": ErrorResponse, "description": "Corrupt or invalid audio payload"},
+        429: {"model": ErrorResponse, "description": "STT provider rate limit exceeded"},
+        502: {"model": ErrorResponse, "description": "STT provider error or malformed response"},
+        503: {"model": ErrorResponse, "description": "STT credentials missing or unavailable"},
+        504: {"model": ErrorResponse, "description": "STT provider timeout"},
+    },
+    summary="Upload and transcribe voice call audio",
+)
+def ingest_call_audio(
+    call_id: UUID,
+    response: Response,
+    service: Annotated[AudioTranscriptionService, Depends(get_audio_transcription_service)],
+    file: Annotated[UploadFile, File(...)],
+    language: Annotated[str | None, Form()] = None,
+) -> AudioIngestionResponse:
+    """Validate, normalize, transcribe, and persist turns for a voice call recording."""
+    call, audit_job, transcription, turns, replayed = service.process_call_audio(
+        call_id=call_id,
+        upload=file,
+        language=language,
+    )
+    if replayed:
+        response.status_code = status.HTTP_200_OK
+
+    return AudioIngestionResponse(
+        call=CallResponse.from_domain(call),
+        audit_job=AuditJobResponse.from_domain(audit_job) if audit_job is not None else None,
+        transcription=TranscriptionResultSchema.from_domain(transcription),
+        turns=[TurnResponse.from_domain(turn) for turn in turns],
+        idempotent_replay=replayed,
     )

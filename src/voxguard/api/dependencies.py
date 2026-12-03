@@ -6,9 +6,13 @@ from typing import Annotated
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session, sessionmaker
 
+from voxguard.audio import AudioProcessor, FFmpegAudioProcessor
+from voxguard.core.config import Settings, get_settings
 from voxguard.repositories.audit_job_repository import AuditJobRepository
 from voxguard.repositories.call_repository import CallRepository
+from voxguard.services.audio_transcription_service import AudioTranscriptionService
 from voxguard.services.ingestion_service import CallIngestionService
+from voxguard.transcription import GroqTranscriptionProvider, TranscriptionProvider
 
 
 def get_db_session(request: Request) -> Iterator[Session]:
@@ -46,4 +50,43 @@ def get_ingestion_service(
     return CallIngestionService(
         call_repository=call_repo,
         audit_job_repository=audit_job_repo,
+    )
+
+
+def get_audio_processor() -> AudioProcessor:
+    """Provide AudioProcessor implementation."""
+    return FFmpegAudioProcessor()
+
+
+def get_transcription_provider(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> TranscriptionProvider:
+    """Provide GroqTranscriptionProvider configured from application settings."""
+    api_key = (
+        settings.groq_api_key.get_secret_value()
+        if settings.has_groq_api_key and settings.groq_api_key is not None
+        else None
+    )
+    return GroqTranscriptionProvider(
+        api_key=api_key,
+        model=settings.groq_stt_model,
+        timeout_seconds=settings.transcription_timeout_seconds,
+        max_retries=settings.transcription_max_retries,
+    )
+
+
+def get_audio_transcription_service(
+    settings: Annotated[Settings, Depends(get_settings)],
+    call_repo: Annotated[CallRepository, Depends(get_call_repository)],
+    audit_job_repo: Annotated[AuditJobRepository, Depends(get_audit_job_repository)],
+    audio_processor: Annotated[AudioProcessor, Depends(get_audio_processor)],
+    transcription_provider: Annotated[TranscriptionProvider, Depends(get_transcription_provider)],
+) -> AudioTranscriptionService:
+    """Provide AudioTranscriptionService wired with request dependencies."""
+    return AudioTranscriptionService(
+        settings=settings,
+        call_repository=call_repo,
+        audit_job_repository=audit_job_repo,
+        audio_processor=audio_processor,
+        transcription_provider=transcription_provider,
     )

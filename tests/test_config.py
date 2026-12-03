@@ -18,6 +18,10 @@ def test_configuration_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         "GROQ_API_KEY",
         "GROQ_LLM_MODEL",
         "GROQ_STT_MODEL",
+        "AUDIO_MAX_FILE_SIZE_MB",
+        "AUDIO_MAX_DURATION_SECONDS",
+        "AUDIO_TEMP_DIRECTORY",
+        "TRANSCRIPTION_TIMEOUT_SECONDS",
         "DATABASE_URL",
         "REDIS_URL",
         "LOG_LEVEL",
@@ -33,6 +37,10 @@ def test_configuration_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.has_groq_api_key is False
     assert settings.groq_llm_model == "openai/gpt-oss-120b"
     assert settings.groq_stt_model == "whisper-large-v3-turbo"
+    assert settings.audio_max_file_size_mb == 25
+    assert settings.audio_max_duration_seconds == 1800
+    assert settings.audio_temp_directory is None
+    assert settings.transcription_timeout_seconds == 60.0
     assert settings.database_url == "sqlite:///./voxguard.db"
     assert settings.redis_url == "redis://localhost:6379/0"
     assert settings.log_level == "INFO"

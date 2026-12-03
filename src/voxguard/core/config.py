@@ -28,6 +28,12 @@ class Settings(BaseSettings):
     groq_llm_model: str = Field(default="openai/gpt-oss-120b", min_length=1)
     groq_stt_model: str = Field(default="whisper-large-v3-turbo", min_length=1)
 
+    audio_max_file_size_mb: int = Field(default=25, ge=1, le=500)
+    audio_max_duration_seconds: int = Field(default=1800, ge=1, le=14400)
+    audio_temp_directory: str | None = Field(default=None)
+    transcription_timeout_seconds: float = Field(default=60.0, gt=0.0, le=600.0)
+    transcription_max_retries: int = Field(default=2, ge=0, le=5)
+
     database_url: str = Field(default="sqlite:///./voxguard.db", min_length=1)
     redis_url: str = Field(default="redis://localhost:6379/0", min_length=1)
 
@@ -47,11 +53,13 @@ class Settings(BaseSettings):
             return value.strip().upper()
         return value
 
-    @field_validator("groq_api_key", mode="before")
+    @field_validator("groq_api_key", "audio_temp_directory", mode="before")
     @classmethod
-    def _empty_secret_to_none(cls, value: object) -> object:
+    def _empty_optional_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
+        if isinstance(value, str):
+            return value.strip()
         return value
 
     @field_validator(

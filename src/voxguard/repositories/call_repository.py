@@ -1,4 +1,4 @@
-"""Transaction-safe repository for calls, conversations, and turns."""
+"""Transaction-safe repository for calls, conversations, turns, and transcriptions."""
 
 from collections.abc import Sequence
 from uuid import UUID
@@ -12,14 +12,26 @@ from voxguard.core.exceptions import (
     DatabaseOperationError,
     EntityNotFoundError,
 )
-from voxguard.db.mappers import audit_job_orm_to_domain, call_orm_to_domain, turn_orm_to_domain
-from voxguard.db.models import AuditJobORM, CallORM, ConversationORM, ConversationTurnORM
+from voxguard.db.mappers import (
+    audit_job_orm_to_domain,
+    call_orm_to_domain,
+    transcription_orm_to_domain,
+    turn_orm_to_domain,
+)
+from voxguard.db.models import (
+    AuditJobORM,
+    CallORM,
+    ConversationORM,
+    ConversationTurnORM,
+    TranscriptionRecordORM,
+)
 from voxguard.domain.enums import CallStatus
-from voxguard.domain.models import AuditJob, Call, ConversationTurn
+from voxguard.domain.models import AuditJob, Call, ConversationTurn, utc_now
+from voxguard.domain.transcription import TranscriptionResult
 
 
 class CallRepository:
-    """Repository encapsulating transactional Call and ConversationTurn persistence."""
+    """Repository encapsulating transactional Call, Turn, and Transcription persistence."""
 
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -30,10 +42,7 @@ class CallRepository:
         turns: Sequence[ConversationTurn],
         audit_job: AuditJob,
     ) -> tuple[Call, AuditJob]:
-        """Atomically persist a Call, Conversation, turns, and initial AuditJob."""
-        if call.conversation is None:
-            raise ValueError("Call must include a Conversation aggregate before persistence")
-
+        """Atomically persist a Call, optional Conversation/turns, and initial AuditJob."""
         call_orm = CallORM(
             id=call.id,
             external_call_id=call.external_call_id,
@@ -46,23 +55,6 @@ class CallRepository:
             created_at=call.created_at,
             updated_at=call.updated_at,
         )
-        conversation_orm = ConversationORM(
-            id=call.conversation.id,
-            call_id=call.id,
-            created_at=call.conversation.created_at,
-        )
-        turn_orms = [
-            ConversationTurnORM(
-                id=turn.id,
-                conversation_id=call.conversation.id,
-                call_id=call.id,
-                sequence_number=turn.sequence_number,
-                speaker=turn.speaker.value,
-                content=turn.content,
-                timestamp=turn.timestamp,
-            )
-            for turn in turns
-        ]
         audit_job_orm = AuditJobORM(
             id=audit_job.id,
             call_id=call.id,
@@ -72,11 +64,34 @@ class CallRepository:
             updated_at=audit_job.updated_at,
         )
 
+        entities_to_add: list[object] = [call_orm, audit_job_orm]
+        if call.conversation is not None:
+            conversation_orm = ConversationORM(
+                id=call.conversation.id,
+                call_id=call.id,
+                created_at=call.conversation.created_at,
+            )
+            turn_orms = [
+                ConversationTurnORM(
+                    id=turn.id,
+                    conversation_id=call.conversation.id,
+                    call_id=call.id,
+                    sequence_number=turn.sequence_number,
+                    speaker=turn.speaker.value,
+                    content=turn.content,
+                    timestamp=turn.timestamp,
+                    start_seconds=turn.start_seconds,
+                    end_seconds=turn.end_seconds,
+                    speaker_label=turn.speaker_label,
+                    confidence=turn.confidence,
+                )
+                for turn in turns
+            ]
+            entities_to_add.append(conversation_orm)
+            entities_to_add.extend(turn_orms)
+
         try:
-            self._session.add(call_orm)
-            self._session.add(conversation_orm)
-            self._session.add_all(turn_orms)
-            self._session.add(audit_job_orm)
+            self._session.add_all(entities_to_add)
             self._session.commit()
         except IntegrityError as exc:
             self._session.rollback()
@@ -97,6 +112,129 @@ class CallRepository:
         return call_orm_to_domain(call_orm, include_turns=False), audit_job_orm_to_domain(
             audit_job_orm
         )
+
+    def attach_transcription_bundle(
+        self,
+        *,
+        call_id: UUID,
+        conversation_id: UUID,
+        transcription: TranscriptionResult,
+        turns: Sequence[ConversationTurn],
+    ) -> tuple[Call, TranscriptionResult, list[ConversationTurn]]:
+        """Atomically attach transcribed Conversation, turns, and metadata to an existing Call."""
+        stmt = (
+            select(CallORM)
+            .where(CallORM.id == call_id)
+            .options(
+                selectinload(CallORM.conversation),
+                selectinload(CallORM.transcription_record),
+            )
+        )
+        call_orm = self._session.execute(stmt).scalar_one_or_none()
+        if call_orm is None:
+            raise EntityNotFoundError(
+                f"Call {call_id} not found", details={"call_id": str(call_id)}
+            )
+
+        if (
+            call_orm.transcription_record is not None
+            or call_orm.conversation is not None
+            or call_orm.turn_count > 0
+        ):
+            raise ConflictError(
+                "Call already has an existing conversation or transcription; refusing to overwrite",
+                details={"call_id": str(call_id)},
+            )
+
+        now = utc_now()
+        conversation_orm = ConversationORM(
+            id=conversation_id,
+            call_id=call_id,
+            created_at=now,
+        )
+        turn_orms = [
+            ConversationTurnORM(
+                id=turn.id,
+                conversation_id=conversation_id,
+                call_id=call_id,
+                sequence_number=turn.sequence_number,
+                speaker=turn.speaker.value,
+                content=turn.content,
+                timestamp=turn.timestamp,
+                start_seconds=turn.start_seconds,
+                end_seconds=turn.end_seconds,
+                speaker_label=turn.speaker_label,
+                confidence=turn.confidence,
+            )
+            for turn in turns
+        ]
+        meta = transcription.metadata
+        record_orm = TranscriptionRecordORM(
+            id=transcription.id,
+            call_id=call_id,
+            audio_sha256=transcription.audio_sha256,
+            provider=meta.provider,
+            model=meta.model,
+            language=meta.language,
+            duration_seconds=meta.duration_seconds,
+            source_format=meta.source_format,
+            sample_rate_hz=meta.sample_rate_hz,
+            channels=meta.channels,
+            diarized=meta.diarized,
+            segment_count=meta.segment_count,
+            raw_text=transcription.text,
+            created_at=transcription.created_at,
+        )
+        call_orm.turn_count = len(turns)
+        call_orm.updated_at = now
+
+        try:
+            self._session.add(conversation_orm)
+            self._session.add_all(turn_orms)
+            self._session.add(record_orm)
+            self._session.commit()
+        except IntegrityError as exc:
+            self._session.rollback()
+            raise ConflictError(
+                "Call transcription conflicted with existing conversation records",
+                details={"call_id": str(call_id)},
+            ) from exc
+        except SQLAlchemyError as exc:
+            self._session.rollback()
+            raise DatabaseOperationError(
+                "Failed to persist call transcription bundle",
+                details={"call_id": str(call_id), "error_type": type(exc).__name__},
+            ) from exc
+
+        return (
+            call_orm_to_domain(call_orm, include_turns=False),
+            transcription_orm_to_domain(record_orm, turn_orms),
+            [turn_orm_to_domain(row) for row in turn_orms],
+        )
+
+    def get_transcription_by_call_id(
+        self,
+        call_id: UUID,
+    ) -> tuple[TranscriptionResult, list[ConversationTurn]] | None:
+        """Fetch existing TranscriptionResult and ordered turns for a call, if present."""
+        record = self._session.execute(
+            select(TranscriptionRecordORM).where(TranscriptionRecordORM.call_id == call_id)
+        ).scalar_one_or_none()
+        if record is None:
+            return None
+
+        turn_rows = (
+            self._session.execute(
+                select(ConversationTurnORM)
+                .where(ConversationTurnORM.call_id == call_id)
+                .order_by(ConversationTurnORM.sequence_number.asc())
+            )
+            .scalars()
+            .all()
+        )
+        return transcription_orm_to_domain(record, turn_rows), [
+            turn_orm_to_domain(row) for row in turn_rows
+        ]
 
     def get_by_id(self, call_id: UUID, *, include_turns: bool = False) -> Call | None:
         """Fetch a Call by primary UUID."""

@@ -1,7 +1,7 @@
 """Pydantic request and response DTOs for call ingestion and retrieval."""
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
@@ -43,7 +43,8 @@ class CallIngestRequest(BaseModel):
     started_at: AwareDatetime
     ended_at: AwareDatetime | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
-    turns: list[TurnIngestRequest] = Field(..., min_length=1)
+    source: Literal["transcript", "audio"] = Field(default="transcript")
+    turns: list[TurnIngestRequest] = Field(default_factory=list)
 
     @field_validator("external_call_id")
     @classmethod
@@ -61,9 +62,11 @@ class CallIngestRequest(BaseModel):
         return _normalize_utc(value)
 
     @model_validator(mode="after")
-    def _validate_time_window(self) -> "CallIngestRequest":
+    def _validate_call_payload(self) -> "CallIngestRequest":
         if self.ended_at is not None and self.ended_at < self.started_at:
             raise ValueError("ended_at cannot be earlier than started_at")
+        if self.source == "transcript" and not self.turns:
+            raise ValueError("turns must contain at least one item when source is 'transcript'")
         return self
 
 
@@ -76,6 +79,10 @@ class TurnResponse(BaseModel):
     speaker: SpeakerRole
     content: str
     timestamp: datetime
+    start_seconds: float | None = None
+    end_seconds: float | None = None
+    speaker_label: str | None = None
+    confidence: float | None = None
 
     @classmethod
     def from_domain(cls, turn: ConversationTurn) -> "TurnResponse":
@@ -87,6 +94,10 @@ class TurnResponse(BaseModel):
             speaker=turn.speaker,
             content=turn.content,
             timestamp=turn.timestamp.astimezone(UTC),
+            start_seconds=turn.start_seconds,
+            end_seconds=turn.end_seconds,
+            speaker_label=turn.speaker_label,
+            confidence=turn.confidence,
         )
 
 
