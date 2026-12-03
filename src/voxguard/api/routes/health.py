@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from voxguard import __version__
+from voxguard.api.auth import require_dashboard_operator
 from voxguard.api.dependencies import (
     get_db_session,
     get_evaluation_job_repository,
@@ -137,6 +138,7 @@ def readiness_check(
     summary="Operational queue, worker, and evaluation metrics summary",
 )
 def operational_status(
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     session: Annotated[Session, Depends(get_db_session)],
     redis_client: Annotated[Redis, Depends(get_redis_client)],
     job_repo: Annotated[EvaluationJobRepository, Depends(get_evaluation_job_repository)],

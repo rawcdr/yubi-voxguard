@@ -5,6 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query, Response, status
 
+from voxguard.api.auth import require_dashboard_operator
 from voxguard.api.dependencies import get_evaluation_job_service
 from voxguard.core.logging import get_correlation_id
 from voxguard.domain.enums import EvaluationJobStatus, EvaluationMode
@@ -100,6 +101,7 @@ def list_call_evaluation_jobs(
     response_model=EvaluationJobResponse,
     status_code=status.HTTP_202_ACCEPTED,
     responses={
+        401: {"model": ErrorResponse, "description": "Operator authentication required"},
         404: {"model": ErrorResponse, "description": "EvaluationJob not found"},
         409: {"model": ErrorResponse, "description": "Job is not in failed state"},
     },
@@ -107,6 +109,7 @@ def list_call_evaluation_jobs(
 )
 def retry_failed_evaluation_job(
     job_id: UUID,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     service: Annotated[EvaluationJobService, Depends(get_evaluation_job_service)],
 ) -> EvaluationJobResponse:
     """Transition an eligible FAILED job back to QUEUED with a fresh outbox event."""

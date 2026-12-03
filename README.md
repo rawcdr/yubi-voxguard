@@ -4,7 +4,7 @@
 
 VoxGuard is a production-oriented validation framework designed to continuously audit autonomous voice agents operating at a target scale of 100,000 daily calls, detecting policy violations and safety breaches.
 
-> **Current Phase:** **Phase 5 (Asynchronous Processing, Queue Infrastructure & Scalability)** — Adds production PostgreSQL (`psycopg` v3), Redis message broker, JSON-only Celery workers, a durable **transactional outbox** (`outbox_events`) + authoritative `evaluation_jobs` state machine, crash lease recovery, bounded exponential backoff retries, liveness/readiness/Prometheus monitoring, Alembic migration `0005`, multi-service `docker-compose.yml`, and end-to-end load benchmarking. UI/dashboard remains deferred to Phase 6.
+> **Current Phase:** **Phase 6 (Operations Dashboard & Monitoring UI)** — Adds a containerized React + TypeScript + Vite monitoring dashboard served via Nginx (`:8080`), protected `/api/v1/dashboard/*` aggregation APIs, HMAC-SHA256 `HttpOnly` operator session cookie authentication, restrictive CORS, data-minimized violation snippet inspection (`<= 160` chars, never full transcripts), per-child Celery worker resource lifecycle hardening, outbox exhaustion recovery, and hardened Docker Compose defaults.
 
 ---
 
@@ -20,7 +20,8 @@ VoxGuard is a production-oriented validation framework designed to continuously 
 - **Policy & Semantic Engine:** Configurable JSON policy pack (`default_pack.json`) + ReDoS-guarded deterministic rule engine + Groq LLM-as-a-Judge (`phase4-hybrid-v1`)
 - **STT & LLM Client:** `groq` (`whisper-large-v3-turbo` STT, `openai/gpt-oss-120b` LLM)
 - **Quality & Testing:** `pytest`, `httpx`, `ruff`, `mypy`
-- **Packaging & CI:** Docker (non-root `python:3.13-slim` with `ffmpeg`), GitHub Actions
+- **Operations UI:** React 19, TypeScript, Vite 6, React Router 7, Vitest 3, ESLint, Nginx (`1.27-alpine` reverse proxy)
+- **Packaging & CI:** Docker (non-root `python:3.13-slim` with `ffmpeg` + `nginx:1.27-alpine` SPA), GitHub Actions
 
 ---
 
@@ -170,10 +171,35 @@ VoxGuard uses **at-least-once delivery with idempotent execution** via a transac
 - `POST /api/v1/calls/{call_id}/evaluation-jobs` — Queue async evaluation (`mode="combined"|"deterministic_only"`, optional `policy_ids`, optional `idempotency_key`; `202 Accepted` or `200 OK` on replay)
 - `GET /api/v1/evaluation-jobs/{job_id}` — Fetch authoritative DB job state, attempts, timestamps, `evaluation_id`, and safe `error_category`
 - `GET /api/v1/calls/{call_id}/evaluation-jobs?status=completed&limit=20&offset=0` — Paginated async jobs per call
-- `POST /api/v1/evaluation-jobs/{job_id}/retry` — Safely re-queue an eligible `failed` job (`202 Accepted`, `409 Conflict` otherwise)
+- `POST /api/v1/evaluation-jobs/{job_id}/retry` — Safely re-queue an eligible `failed` or outbox-exhausted job (`202 Accepted`, `409 Conflict` otherwise; operator auth required when enforced)
 - `GET /health` / `GET /health/live` — Process liveness probes (`200 OK`)
 - `GET /health/ready` — Dependency readiness check (`SELECT 1` DB + Redis `PING` + active worker heartbeats; returns `503` if degraded, supports `?require_worker=true`)
-- `GET /api/v1/ops/status` & `GET /metrics` — Bounded-cardinality operational metrics and Prometheus exposition (no `call_id` or transcript labels)
+- `GET /api/v1/ops/status` & `GET /metrics` — Bounded-cardinality operational metrics and Prometheus exposition (`/api/v1/ops/status` protected by operator auth when enforced; no `call_id` or transcript labels)
+
+---
+
+## Phase 6 Operations Dashboard & Auth
+
+### Frontend Views (`http://127.0.0.1:8080`)
+
+- **Overview (`/`):** Live KPI cards, hourly DB call/evaluation/violation timeline, severity & job status distributions, outbox pending/failed counters, and recent violation snippets.
+- **Evaluation Jobs (`/jobs`, `/jobs/{job_id}`):** Global filtered job table (`status`, `mode`, `call_id`, UTC date window, pagination) plus detailed lifecycle timeline, outbox dispatch attempt history, linked evaluation summary, and confirmation-gated `failed` job retry.
+- **Violations & Audit Findings (`/violations`):** Cross-call violation table filtered by `severity`, `source` (`deterministic` / `llm`), `policy_id`, `call_id`, and UTC date window with minimized `<= 160`-char evidence snippets (full call transcripts are never fetched or displayed).
+- **Workers & Infrastructure (`/infrastructure`):** DB/Redis connectivity, worker heartbeats, queue depth, outbox pending/failed backlog, dispatch vs. provider failure breakdown, and manual sync controls.
+- **Configured Safety Policies (`/policies`):** Read-only inspection of versioned demonstration rulesets (`default_pack.json`).
+- **Auto-Refresh Controls:** Configurable client polling (`15s` default, `5s`, `30s`, or `Paused`) plus manual refresh.
+
+### Dashboard Endpoints & Security Model
+
+- `GET /api/v1/dashboard/auth/session`, `POST /api/v1/dashboard/auth/login`, `POST /api/v1/dashboard/auth/logout` — Operator authentication state, constant-time login verifying credentials into a signed HMAC-SHA256 `HttpOnly; SameSite=Strict` session cookie, and logout cookie clearing.
+- `GET /api/v1/dashboard/overview` — KPIs, severity/job distributions, hourly timeline, and recent violation snippets.
+- `GET /api/v1/dashboard/evaluation-jobs` & `GET /api/v1/dashboard/evaluation-jobs/{job_id}` — Cross-call job search and per-job outbox + evaluation drill-down.
+- `GET /api/v1/dashboard/violations` — Paginated data-minimized violation snippets (`evidence` truncated to `160` characters).
+- **Security & Auth Limitations:**
+  - Never stores passwords or tokens in `localStorage`/`sessionStorage`; frontend Vite bundles contain zero server secrets.
+  - Non-local or production deployments **must** terminate TLS at a reverse proxy and set `DASHBOARD_COOKIE_SECURE=true`, strong unique `DASHBOARD_ADMIN_PASSWORD` / `DASHBOARD_SESSION_SECRET`, and explicit `CORS_ALLOWED_ORIGINS`.
+  - Auth is a lightweight single-operator HMAC session mechanism suitable for challenge/demo triage — not an enterprise multi-tenant RBAC/OIDC identity provider.
+  - Note: in `APP_ENV=development` (default local runs), `DASHBOARD_AUTH_REQUIRED` defaults to `false` (`open_local_demo`) unless explicitly set to `true`; in Docker Compose it is enabled by default (`DASHBOARD_AUTH_REQUIRED=true`).
 
 ---
 
@@ -198,23 +224,30 @@ uv run python scripts/benchmark_semantic.py
 uv run python scripts/benchmark_semantic.py --live
 uv run python scripts/benchmark_async.py --calls 100 --concurrency 10
 uv run python scripts/benchmark_transcription.py
+
+# Frontend quality gates (requires Node.js 20/22 or Docker node:22-alpine)
+cd frontend && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
 ---
 
-## Docker & Docker Compose (Full Phase 5 Stack)
+## Docker & Docker Compose (Full Phase 6 Stack)
+
+Before running `docker compose`, export or set the required secrets in `.env` (never commit real secrets):
+`POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `DASHBOARD_ADMIN_PASSWORD`, `DASHBOARD_SESSION_SECRET` (plus `GROQ_API_KEY` for live STT/LLM).
 
 ```bash
-# Start PostgreSQL 16, Redis 7, Alembic migrations, FastAPI, Celery worker, and outbox Beat dispatcher
-docker compose up -d --build
+# Start full stack (PostgreSQL, Redis, migrations, API, Celery worker, Beat dispatcher, Nginx dashboard)
+# Include docker-compose.dev.yml only when local host access to DB (:5432) / Redis (:6379) is needed
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 
 # Optional: scale Celery workers concurrently
 docker compose up -d --scale worker=2
 
-# Verify readiness and operational metrics
+# Verify readiness and open the Operations Dashboard UI
 curl http://127.0.0.1:8000/health/ready?require_worker=true
-curl http://127.0.0.1:8000/metrics
+# Open http://127.0.0.1:8080 in your browser (sign in with DASHBOARD_ADMIN_USERNAME / DASHBOARD_ADMIN_PASSWORD)
 
 # Stop stack cleanly (add -v to remove persistent Postgres/Redis volumes)
-docker compose down
+docker compose -f docker-compose.yml -f docker-compose.dev.yml down -v
 ```

@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine
 
@@ -15,6 +16,7 @@ from voxguard.api.middleware import CorrelationIdMiddleware
 from voxguard.api.routes import (
     audit_jobs_router,
     calls_router,
+    dashboard_router,
     evaluation_jobs_router,
     evaluations_router,
     health_router,
@@ -234,6 +236,13 @@ def create_app(
     application.state.session_factory = session_factory
     application.state.redis_client = redis_client
     application.dependency_overrides[get_settings] = lambda: resolved_settings
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved_settings.cors_allowed_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Correlation-ID"],
+    )
     application.add_middleware(CorrelationIdMiddleware)
     _register_exception_handlers(application)
     application.include_router(health_router)
@@ -242,6 +251,7 @@ def create_app(
     application.include_router(evaluation_jobs_router)
     application.include_router(evaluations_router)
     application.include_router(policies_router)
+    application.include_router(dashboard_router)
     return application
 
 

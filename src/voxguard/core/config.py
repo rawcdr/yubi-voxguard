@@ -65,6 +65,21 @@ class Settings(BaseSettings):
     worker_heartbeat_ttl_seconds: int = Field(default=30, ge=5, le=600)
     sync_semantic_failure_streak_limit: int = Field(default=5, ge=1, le=50)
 
+    dashboard_auth_required: bool = Field(default=False)
+    dashboard_admin_username: str = Field(default="operator", min_length=1)
+    dashboard_admin_password: SecretStr | None = Field(default=None)
+    dashboard_session_secret: SecretStr | None = Field(default=None)
+    dashboard_session_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+    dashboard_cookie_secure: bool = Field(default=False)
+    cors_allowed_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:8080",
+            "http://127.0.0.1:8080",
+        ]
+    )
+
     log_level: LogLevel = Field(default="INFO")
 
     @field_validator("app_env", mode="before")
@@ -81,7 +96,14 @@ class Settings(BaseSettings):
             return value.strip().upper()
         return value
 
-    @field_validator("groq_api_key", "audio_temp_directory", "celery_broker_url", mode="before")
+    @field_validator(
+        "groq_api_key",
+        "audio_temp_directory",
+        "celery_broker_url",
+        "dashboard_admin_password",
+        "dashboard_session_secret",
+        mode="before",
+    )
     @classmethod
     def _empty_optional_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
@@ -98,6 +120,7 @@ class Settings(BaseSettings):
         "database_url",
         "redis_url",
         "evaluation_queue_name",
+        "dashboard_admin_username",
         mode="before",
     )
     @classmethod
@@ -115,6 +138,14 @@ class Settings(BaseSettings):
     def effective_celery_broker_url(self) -> str:
         """Return Celery broker URL, defaulting to redis_url."""
         return self.celery_broker_url if self.celery_broker_url else self.redis_url
+
+    @property
+    def is_dashboard_auth_enforced(self) -> bool:
+        """Return True when dashboard authentication is required or admin password is set."""
+        has_password = self.dashboard_admin_password is not None and bool(
+            self.dashboard_admin_password.get_secret_value().strip()
+        )
+        return self.dashboard_auth_required or has_password
 
 
 @lru_cache(maxsize=1)

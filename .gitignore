@@ -46,6 +46,9 @@ coverage.xml
 *.log
 logs/
 
+# Frontend dependencies & builds
+node_modules/
+
 # OS & editor files
 .DS_Store
 Thumbs.db

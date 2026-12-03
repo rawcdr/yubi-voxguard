@@ -12,10 +12,12 @@ from voxguard.core.config import Settings, get_settings
 from voxguard.llm import GroqLLMJudgeProvider, LLMJudgeProvider
 from voxguard.repositories.audit_job_repository import AuditJobRepository
 from voxguard.repositories.call_repository import CallRepository
+from voxguard.repositories.dashboard_repository import DashboardRepository
 from voxguard.repositories.evaluation_job_repository import EvaluationJobRepository
 from voxguard.repositories.evaluation_repository import EvaluationRepository
 from voxguard.repositories.policy_repository import PolicyRepository
 from voxguard.services.audio_transcription_service import AudioTranscriptionService
+from voxguard.services.dashboard_service import DashboardService
 from voxguard.services.evaluation_job_service import EvaluationJobService
 from voxguard.services.evaluation_service import EvaluationService
 from voxguard.services.ingestion_service import CallIngestionService
@@ -211,4 +213,26 @@ def get_evaluation_job_service(
         job_repository=job_repo,
         dispatcher=dispatcher,
         default_max_attempts=settings.evaluation_job_max_attempts,
+    )
+
+
+def get_dashboard_repository(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> DashboardRepository:
+    """Provide DashboardRepository bound to the current DB session."""
+    return DashboardRepository(session)
+
+
+def get_dashboard_service(
+    settings: Annotated[Settings, Depends(get_settings)],
+    session: Annotated[Session, Depends(get_db_session)],
+    dashboard_repo: Annotated[DashboardRepository, Depends(get_dashboard_repository)],
+    redis_client: Annotated[Redis, Depends(get_redis_client)],
+) -> DashboardService:
+    """Provide DashboardService wired with read-only repository and Redis client."""
+    return DashboardService(
+        session=session,
+        repository=dashboard_repo,
+        redis_client=redis_client,
+        settings=settings,
     )
