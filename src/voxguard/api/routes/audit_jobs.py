@@ -5,6 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends
 
+from voxguard.api.auth import require_dashboard_operator
 from voxguard.api.dependencies import get_ingestion_service
 from voxguard.schemas.call import AuditJobResponse
 from voxguard.schemas.common import ErrorResponse
@@ -21,6 +22,7 @@ router = APIRouter(prefix="/api/v1/audit-jobs", tags=["Audit Jobs"])
 )
 def get_audit_job(
     job_id: UUID,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     service: Annotated[CallIngestionService, Depends(get_ingestion_service)],
 ) -> AuditJobResponse:
     """Retrieve audit job status and timestamps by UUID."""

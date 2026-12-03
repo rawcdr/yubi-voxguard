@@ -22,6 +22,37 @@ jobs:
       - name: Install dependencies from lockfile
         run: uv sync --locked
 
+      - name: Run Secret & Credential Scan
+        run: |
+          python - <<'PY'
+          import pathlib, re, sys
+          patterns = [
+              re.compile(r"gsk_[A-Za-z0-9]{16,}"),
+              re.compile(r"postgresql\+psycopg://voxguard:(?!\$\{|<|voxguard\b)[^@\s]{4,}@"),
+              re.compile(r"DASHBOARD_ADMIN_PASSWORD=(?!\s*$|<|\$\{).+"),
+          ]
+          excluded = {".git", ".venv", "node_modules", "dist", "__pycache__"}
+          hits = []
+          for p in pathlib.Path(".").rglob("*"):
+              if any(part in excluded for part in p.parts) or not p.is_file():
+                  continue
+              if p.name == ".env":
+                  hits.append(f"Tracked/present local env file: {p}")
+                  continue
+              try:
+                  text = p.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+              for idx, line in enumerate(text.splitlines(), 1):
+                  for pat in patterns:
+                      if pat.search(line):
+                          hits.append(f"{p}:{idx}: matched {pat.pattern}")
+          if hits:
+              print("\n".join(hits))
+              sys.exit(1)
+          print("Repository secret scan passed.")
+          PY
+
       - name: Run Ruff lint
         run: uv run ruff check .
 
@@ -64,3 +95,7 @@ jobs:
 
       - name: Build production Vite bundle
         run: npm run build
+
+      - name: Scan frontend bundle for accidental secrets
+        run: |
+          ! grep -REn "gsk_|DASHBOARD_ADMIN_PASSWORD|DASHBOARD_SESSION_SECRET" dist/

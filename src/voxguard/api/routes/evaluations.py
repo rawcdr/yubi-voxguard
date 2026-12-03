@@ -5,6 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query, Response, status
 
+from voxguard.api.auth import require_dashboard_operator, require_trusted_origin
 from voxguard.api.dependencies import get_evaluation_service
 from voxguard.domain.enums import EvaluationMode, Severity
 from voxguard.schemas.common import ErrorResponse
@@ -37,6 +38,8 @@ router = APIRouter(prefix="/api/v1", tags=["Evaluations & Violations"])
 def evaluate_call(
     call_id: UUID,
     response: Response,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
+    _origin_ok: Annotated[None, Depends(require_trusted_origin)],
     service: Annotated[EvaluationService, Depends(get_evaluation_service)],
     payload: Annotated[EvaluateCallRequest | None, Body()] = None,
 ) -> CallEvaluationResponse:
@@ -83,6 +86,7 @@ def evaluate_call(
 )
 def list_call_violations(
     call_id: UUID,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     service: Annotated[EvaluationService, Depends(get_evaluation_service)],
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -113,6 +117,7 @@ def list_call_violations(
 )
 def list_call_evaluations(
     call_id: UUID,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     service: Annotated[EvaluationService, Depends(get_evaluation_service)],
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -135,6 +140,7 @@ def list_call_evaluations(
 )
 def get_violation(
     violation_id: UUID,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     service: Annotated[EvaluationService, Depends(get_evaluation_service)],
 ) -> ViolationResponse:
     """Retrieve a single violation by UUID."""

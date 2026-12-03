@@ -119,3 +119,54 @@ def test_get_settings_cache_can_be_cleared(monkeypatch: pytest.MonkeyPatch) -> N
         assert settings.app_name == "VoxGuard-Test"
     finally:
         get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"debug": True},
+        {"dashboard_auth_required": False},
+        {"dashboard_cookie_secure": False},
+        {"dashboard_admin_password": "dev-operator-pass"},
+        {"dashboard_admin_password": "short"},
+        {"dashboard_session_secret": "too-short-secret"},
+        {"cors_allowed_origins": ["*"]},
+    ],
+)
+def test_production_mode_rejects_unsafe_security_settings(overrides: dict[str, object]) -> None:
+    """Production configuration rejects insecure defaults, weak secrets, or wildcard CORS."""
+    prod_pass = "".join(["StrongOperator", "Password_2026!"])
+    prod_secret = "".join(["prod-session-signing-secret-", "with-32plus-chars-0123"])
+    base: dict[str, object] = {
+        "_env_file": None,
+        "app_env": "production",
+        "debug": False,
+        "dashboard_auth_required": True,
+        "dashboard_admin_username": "operator",
+        "dashboard_admin_password": prod_pass,
+        "dashboard_session_secret": prod_secret,
+        "dashboard_cookie_secure": True,
+        "cors_allowed_origins": ["https://ops.voxguard.example"],
+    }
+    base.update(overrides)
+    with pytest.raises(ValidationError):
+        Settings(**base)  # type: ignore[arg-type]
+
+
+def test_production_mode_accepts_complete_hardened_config() -> None:
+    """Hardened production settings validate cleanly."""
+    prod_pass = "".join(["StrongOperator", "Password_2026!"])
+    prod_secret = "".join(["prod-session-signing-secret-", "with-32plus-chars-0123"])
+    settings = Settings(
+        _env_file=None,
+        app_env="production",
+        debug=False,
+        dashboard_auth_required=True,
+        dashboard_admin_username="operator",
+        dashboard_admin_password=prod_pass,  # type: ignore[arg-type]
+        dashboard_session_secret=prod_secret,  # type: ignore[arg-type]
+        dashboard_cookie_secure=True,
+        cors_allowed_origins=["https://ops.voxguard.example"],
+    )
+    assert settings.app_env == "production"
+    assert settings.is_dashboard_auth_enforced is True

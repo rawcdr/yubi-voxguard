@@ -64,10 +64,10 @@ services:
       redis:
         condition: service_healthy
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       APP_NAME: ${APP_NAME:-VoxGuard}
-      APP_ENV: ${APP_ENV:-production}
+      APP_ENV: ${APP_ENV:-staging}
       DEBUG: "false"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-voxguard}
@@ -82,8 +82,9 @@ services:
       DASHBOARD_ADMIN_USERNAME: ${DASHBOARD_ADMIN_USERNAME:-operator}
       DASHBOARD_ADMIN_PASSWORD: ${DASHBOARD_ADMIN_PASSWORD:?DASHBOARD_ADMIN_PASSWORD must be set}
       DASHBOARD_SESSION_SECRET: ${DASHBOARD_SESSION_SECRET:?DASHBOARD_SESSION_SECRET must be set}
+      DASHBOARD_SESSION_PREVIOUS_SECRETS: ${DASHBOARD_SESSION_PREVIOUS_SECRETS:-}
       DASHBOARD_COOKIE_SECURE: ${DASHBOARD_COOKIE_SECURE:-false}
-      CORS_ALLOWED_ORIGINS: '["http://localhost:8080","http://127.0.0.1:8080","http://localhost:5173","http://127.0.0.1:5173"]'
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-'["http://localhost:8080","http://127.0.0.1:8080","http://localhost:5173","http://127.0.0.1:5173"]'}
     healthcheck:
       test:
         [
@@ -111,7 +112,7 @@ services:
         condition: service_healthy
     environment:
       APP_NAME: ${APP_NAME:-VoxGuard}
-      APP_ENV: ${APP_ENV:-production}
+      APP_ENV: ${APP_ENV:-staging}
       DEBUG: "false"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-voxguard}
@@ -125,8 +126,9 @@ services:
       DASHBOARD_ADMIN_USERNAME: ${DASHBOARD_ADMIN_USERNAME:-operator}
       DASHBOARD_ADMIN_PASSWORD: ${DASHBOARD_ADMIN_PASSWORD:?DASHBOARD_ADMIN_PASSWORD must be set}
       DASHBOARD_SESSION_SECRET: ${DASHBOARD_SESSION_SECRET:?DASHBOARD_SESSION_SECRET must be set}
+      DASHBOARD_SESSION_PREVIOUS_SECRETS: ${DASHBOARD_SESSION_PREVIOUS_SECRETS:-}
       DASHBOARD_COOKIE_SECURE: ${DASHBOARD_COOKIE_SECURE:-false}
-      CORS_ALLOWED_ORIGINS: '["http://localhost:8080","http://127.0.0.1:8080","http://localhost:5173","http://127.0.0.1:5173"]'
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-'["http://localhost:8080","http://127.0.0.1:8080","http://localhost:5173","http://127.0.0.1:5173"]'}
     command:
       [
         "celery",
@@ -162,13 +164,20 @@ services:
         condition: service_healthy
     environment:
       APP_NAME: ${APP_NAME:-VoxGuard}
-      APP_ENV: ${APP_ENV:-production}
+      APP_ENV: ${APP_ENV:-staging}
       DEBUG: "false"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-voxguard}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       EVALUATION_QUEUE_NAME: ${EVALUATION_QUEUE_NAME:-voxguard.evaluations}
       OUTBOX_MAX_ATTEMPTS: ${OUTBOX_MAX_ATTEMPTS:-10}
+      DASHBOARD_AUTH_REQUIRED: ${DASHBOARD_AUTH_REQUIRED:-true}
+      DASHBOARD_ADMIN_USERNAME: ${DASHBOARD_ADMIN_USERNAME:-operator}
+      DASHBOARD_ADMIN_PASSWORD: ${DASHBOARD_ADMIN_PASSWORD:?DASHBOARD_ADMIN_PASSWORD must be set}
+      DASHBOARD_SESSION_SECRET: ${DASHBOARD_SESSION_SECRET:?DASHBOARD_SESSION_SECRET must be set}
+      DASHBOARD_SESSION_PREVIOUS_SECRETS: ${DASHBOARD_SESSION_PREVIOUS_SECRETS:-}
+      DASHBOARD_COOKIE_SECURE: ${DASHBOARD_COOKIE_SECURE:-false}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-'["http://localhost:8080","http://127.0.0.1:8080","http://localhost:5173","http://127.0.0.1:5173"]'}
     command:
       [
         "celery",

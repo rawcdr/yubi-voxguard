@@ -49,6 +49,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": exc.detail},
+            headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -180,12 +181,15 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the VoxGuard FastAPI application."""
     resolved_settings = settings if settings is not None else get_settings()
-    secrets = (
-        (resolved_settings.groq_api_key.get_secret_value(),)
-        if resolved_settings.has_groq_api_key and resolved_settings.groq_api_key is not None
-        else ()
-    )
-    configure_logging(log_level=resolved_settings.log_level, secrets=secrets)
+    secret_values: list[str] = []
+    if resolved_settings.has_groq_api_key and resolved_settings.groq_api_key is not None:
+        secret_values.append(resolved_settings.groq_api_key.get_secret_value())
+    if resolved_settings.dashboard_admin_password is not None:
+        secret_values.append(resolved_settings.dashboard_admin_password.get_secret_value())
+    if resolved_settings.dashboard_session_secret is not None:
+        secret_values.append(resolved_settings.dashboard_session_secret.get_secret_value())
+    secret_values.extend(resolved_settings.previous_session_secrets)
+    configure_logging(log_level=resolved_settings.log_level, secrets=tuple(secret_values))
 
     owns_engine = engine is None
     db_engine = (
@@ -241,7 +245,7 @@ def create_app(
         allow_origins=resolved_settings.cors_allowed_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "X-Correlation-ID"],
+        allow_headers=["Content-Type", "X-Correlation-ID", "X-CSRF-Token"],
     )
     application.add_middleware(CorrelationIdMiddleware)
     _register_exception_handlers(application)

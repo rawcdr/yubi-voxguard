@@ -23,6 +23,20 @@ export class ApiError extends Error {
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
+function readCookie(name: string): string | null {
+  if (typeof document === "undefined" || !document.cookie) {
+    return null;
+  }
+  const prefix = `${encodeURIComponent(name)}=`;
+  for (const part of document.cookie.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
+
 function buildUrl(path: string, params?: Record<string, string | number | undefined>): string {
   const url = `${API_BASE_URL}${path}`;
   if (!params) {
@@ -43,11 +57,20 @@ async function requestJson<T>(
   options: RequestInit & { params?: Record<string, string | number | undefined> } = {},
 ): Promise<T> {
   const { params, headers, ...fetchOpts } = options;
+  const method = (fetchOpts.method ?? "GET").toUpperCase();
+  const extraHeaders: Record<string, string> = {};
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    const csrf = readCookie("voxguard_csrf");
+    if (csrf) {
+      extraHeaders["X-CSRF-Token"] = csrf;
+    }
+  }
   const res = await fetch(buildUrl(path, params), {
     ...fetchOpts,
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
+      ...extraHeaders,
       ...(headers ?? {}),
     },
   });

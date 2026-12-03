@@ -5,6 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 
+from voxguard.api.auth import require_dashboard_operator
 from voxguard.api.dependencies import get_policy_repository
 from voxguard.core.exceptions import EntityNotFoundError
 from voxguard.domain.enums import PolicyCategory
@@ -22,6 +23,7 @@ router = APIRouter(prefix="/api/v1/policies", tags=["Policies"])
     summary="List configured safety policies",
 )
 def list_policies(
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     repo: Annotated[PolicyRepository, Depends(get_policy_repository)],
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -52,6 +54,7 @@ def list_policies(
 )
 def get_policy(
     policy_id: UUID,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     repo: Annotated[PolicyRepository, Depends(get_policy_repository)],
 ) -> PolicyResponse:
     """Retrieve a single policy definition and its rules by UUID."""

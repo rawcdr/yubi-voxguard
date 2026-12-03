@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query, Response, status
 
-from voxguard.api.auth import require_dashboard_operator
+from voxguard.api.auth import require_dashboard_operator, require_trusted_origin
 from voxguard.api.dependencies import get_evaluation_job_service
 from voxguard.core.logging import get_correlation_id
 from voxguard.domain.enums import EvaluationJobStatus, EvaluationMode
@@ -33,6 +33,8 @@ router = APIRouter(prefix="/api/v1", tags=["Async Evaluation Jobs"])
 def submit_evaluation_job(
     call_id: UUID,
     response: Response,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
+    _origin_ok: Annotated[None, Depends(require_trusted_origin)],
     service: Annotated[EvaluationJobService, Depends(get_evaluation_job_service)],
     payload: Annotated[CreateEvaluationJobRequest | None, Body()] = None,
 ) -> EvaluationJobResponse:
@@ -61,6 +63,7 @@ def submit_evaluation_job(
 )
 def get_evaluation_job(
     job_id: UUID,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     service: Annotated[EvaluationJobService, Depends(get_evaluation_job_service)],
 ) -> EvaluationJobResponse:
     """Retrieve authoritative DB-backed evaluation job status and result linkage."""
@@ -76,6 +79,7 @@ def get_evaluation_job(
 )
 def list_call_evaluation_jobs(
     call_id: UUID,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     service: Annotated[EvaluationJobService, Depends(get_evaluation_job_service)],
     job_status: Annotated[EvaluationJobStatus | None, Query(alias="status")] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
@@ -110,6 +114,7 @@ def list_call_evaluation_jobs(
 def retry_failed_evaluation_job(
     job_id: UUID,
     _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
+    _origin_ok: Annotated[None, Depends(require_trusted_origin)],
     service: Annotated[EvaluationJobService, Depends(get_evaluation_job_service)],
 ) -> EvaluationJobResponse:
     """Transition an eligible FAILED job back to QUEUED with a fresh outbox event."""

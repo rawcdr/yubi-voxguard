@@ -48,6 +48,7 @@ logs/
 
 # Frontend dependencies & builds
 node_modules/
+*.tsbuildinfo
 
 # OS & editor files
 .DS_Store

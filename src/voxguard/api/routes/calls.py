@@ -5,6 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
 
+from voxguard.api.auth import require_dashboard_operator, require_trusted_origin
 from voxguard.api.dependencies import get_audio_transcription_service, get_ingestion_service
 from voxguard.domain.enums import CallStatus
 from voxguard.schemas.call import (
@@ -37,6 +38,8 @@ router = APIRouter(prefix="/api/v1/calls", tags=["Calls"])
 def ingest_call(
     payload: CallIngestRequest,
     response: Response,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
+    _origin_ok: Annotated[None, Depends(require_trusted_origin)],
     service: Annotated[CallIngestionService, Depends(get_ingestion_service)],
 ) -> CallIngestResponse:
     """Ingest call metadata and ordered turns idempotently."""
@@ -57,6 +60,7 @@ def ingest_call(
     summary="List ingested voice calls",
 )
 def list_calls(
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     service: Annotated[CallIngestionService, Depends(get_ingestion_service)],
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -80,6 +84,7 @@ def list_calls(
 )
 def get_call(
     call_id: UUID,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     service: Annotated[CallIngestionService, Depends(get_ingestion_service)],
 ) -> CallResponse:
     """Retrieve call metadata by internal UUID."""
@@ -95,6 +100,7 @@ def get_call(
 )
 def get_call_turns(
     call_id: UUID,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
     service: Annotated[CallIngestionService, Depends(get_ingestion_service)],
 ) -> CallTurnsResponse:
     """Retrieve deterministically ordered turns belonging to a call."""
@@ -128,6 +134,8 @@ def get_call_turns(
 def ingest_call_audio(
     call_id: UUID,
     response: Response,
+    _operator: Annotated[dict[str, str], Depends(require_dashboard_operator)],
+    _origin_ok: Annotated[None, Depends(require_trusted_origin)],
     service: Annotated[AudioTranscriptionService, Depends(get_audio_transcription_service)],
     file: Annotated[UploadFile, File(...)],
     language: Annotated[str | None, Form()] = None,

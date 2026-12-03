@@ -6,15 +6,24 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import AwareDatetime
+from redis import Redis
 
 from voxguard.api.auth import (
+    CSRF_HEADER_NAME,
+    DASHBOARD_CSRF_COOKIE,
     DASHBOARD_SESSION_COOKIE,
+    clear_login_failures,
     create_session_token,
+    enforce_login_rate_limit,
+    generate_csrf_token,
+    record_login_failure,
     require_dashboard_operator,
+    require_trusted_origin,
     resolve_optional_session,
+    revoke_session_token,
     verify_operator_credentials,
 )
-from voxguard.api.dependencies import get_dashboard_service
+from voxguard.api.dependencies import get_dashboard_service, get_redis_client
 from voxguard.core.config import Settings, get_settings
 from voxguard.domain.enums import EvaluationJobStatus, EvaluationMode, FindingSource, Severity
 from voxguard.schemas.common import ErrorResponse
@@ -62,15 +71,21 @@ def get_auth_session(
 @router.post(
     "/auth/login",
     response_model=DashboardAuthSessionResponse,
-    responses={401: {"model": ErrorResponse, "description": "Invalid operator credentials"}},
+    responses={
+        401: {"model": ErrorResponse, "description": "Invalid operator credentials"},
+        403: {"model": ErrorResponse, "description": "Untrusted origin or CSRF check failed"},
+        429: {"model": ErrorResponse, "description": "Too many failed login attempts"},
+    },
     summary="Authenticate operator and set HttpOnly session cookie",
 )
 def login_operator(
     payload: DashboardLoginRequest,
+    request: Request,
     response: Response,
     settings: Annotated[Settings, Depends(get_settings)],
+    _origin_ok: Annotated[None, Depends(require_trusted_origin)],
 ) -> DashboardAuthSessionResponse:
-    """Validate operator credentials via constant-time check and issue HttpOnly cookie."""
+    """Validate operator credentials via constant-time check with lockout rate limiting."""
     if not settings.is_dashboard_auth_enforced:
         return DashboardAuthSessionResponse(
             auth_required=False,
@@ -79,16 +94,20 @@ def login_operator(
             username="local-demo",
             role="operator",
         )
+    enforce_login_rate_limit(request, username=payload.username, settings=settings)
     if not verify_operator_credentials(
         username=payload.username,
         password=payload.password,
         settings=settings,
     ):
+        record_login_failure(request, username=payload.username, settings=settings)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid operator credentials",
         )
+    clear_login_failures(request, username=payload.username)
     token = create_session_token(username=settings.dashboard_admin_username, settings=settings)
+    csrf_token = generate_csrf_token()
     response.set_cookie(
         key=DASHBOARD_SESSION_COOKIE,
         value=token,
@@ -98,6 +117,16 @@ def login_operator(
         secure=settings.dashboard_cookie_secure,
         path="/",
     )
+    response.set_cookie(
+        key=DASHBOARD_CSRF_COOKIE,
+        value=csrf_token,
+        max_age=settings.dashboard_session_ttl_seconds,
+        httponly=False,
+        samesite="strict",
+        secure=settings.dashboard_cookie_secure,
+        path="/",
+    )
+    response.headers[CSRF_HEADER_NAME] = csrf_token
     return DashboardAuthSessionResponse(
         auth_required=True,
         authenticated=True,
@@ -110,14 +139,23 @@ def login_operator(
 @router.post(
     "/auth/logout",
     response_model=DashboardAuthSessionResponse,
-    summary="Clear operator session cookie",
+    responses={
+        403: {"model": ErrorResponse, "description": "Untrusted origin or CSRF check failed"}
+    },
+    summary="Clear and revoke operator session cookie",
 )
 def logout_operator(
+    request: Request,
     response: Response,
     settings: Annotated[Settings, Depends(get_settings)],
+    redis_client: Annotated[Redis, Depends(get_redis_client)],
+    _origin_ok: Annotated[None, Depends(require_trusted_origin)],
 ) -> DashboardAuthSessionResponse:
-    """Expire the HttpOnly operator session cookie."""
+    """Revoke active session token server-side and expire session + CSRF cookies."""
+    cookie_val = request.cookies.get(DASHBOARD_SESSION_COOKIE)
+    revoke_session_token(cookie_val, settings=settings, redis_client=redis_client)
     response.delete_cookie(key=DASHBOARD_SESSION_COOKIE, path="/")
+    response.delete_cookie(key=DASHBOARD_CSRF_COOKIE, path="/")
     if not settings.is_dashboard_auth_enforced:
         return DashboardAuthSessionResponse(
             auth_required=False,

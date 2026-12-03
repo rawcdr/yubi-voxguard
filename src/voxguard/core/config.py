@@ -3,11 +3,25 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 AppEnv = Literal["development", "staging", "production", "test"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+_DISALLOWED_PROD_PASSWORDS = frozenset(
+    {
+        "password",
+        "admin",
+        "operator",
+        "changeme",
+        "secret",
+        "dev-operator-pass",
+        "voxguard",
+        "12345678",
+        "letmein",
+    }
+)
 
 
 class Settings(BaseSettings):
@@ -69,8 +83,12 @@ class Settings(BaseSettings):
     dashboard_admin_username: str = Field(default="operator", min_length=1)
     dashboard_admin_password: SecretStr | None = Field(default=None)
     dashboard_session_secret: SecretStr | None = Field(default=None)
+    dashboard_session_previous_secrets: SecretStr | None = Field(default=None)
     dashboard_session_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     dashboard_cookie_secure: bool = Field(default=False)
+    dashboard_login_max_attempts: int = Field(default=5, ge=1, le=50)
+    dashboard_login_window_seconds: int = Field(default=300, ge=10, le=3600)
+    dashboard_login_lockout_seconds: int = Field(default=300, ge=10, le=3600)
     cors_allowed_origins: list[str] = Field(
         default_factory=lambda: [
             "http://localhost:5173",
@@ -102,6 +120,7 @@ class Settings(BaseSettings):
         "celery_broker_url",
         "dashboard_admin_password",
         "dashboard_session_secret",
+        "dashboard_session_previous_secrets",
         mode="before",
     )
     @classmethod
@@ -146,6 +165,47 @@ class Settings(BaseSettings):
             self.dashboard_admin_password.get_secret_value().strip()
         )
         return self.dashboard_auth_required or has_password
+
+    @property
+    def previous_session_secrets(self) -> tuple[str, ...]:
+        """Return non-empty rotated session verification secrets in verification order."""
+        if self.dashboard_session_previous_secrets is None:
+            return ()
+        raw = self.dashboard_session_previous_secrets.get_secret_value()
+        return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+    @model_validator(mode="after")
+    def _validate_production_security(self) -> "Settings":
+        """Fail fast when app_env=production runs with unsafe or missing security settings."""
+        if self.app_env != "production":
+            return self
+        if self.debug:
+            raise ValueError("DEBUG must be false when APP_ENV=production")
+        if not self.dashboard_auth_required:
+            raise ValueError("DASHBOARD_AUTH_REQUIRED must be true when APP_ENV=production")
+        if self.dashboard_admin_password is None:
+            raise ValueError("DASHBOARD_ADMIN_PASSWORD must be set when APP_ENV=production")
+        pw = self.dashboard_admin_password.get_secret_value().strip()
+        if len(pw) < 12 or pw.lower() in _DISALLOWED_PROD_PASSWORDS:
+            raise ValueError(
+                "DASHBOARD_ADMIN_PASSWORD must be >= 12 characters and non-default in production"
+            )
+        if self.dashboard_session_secret is None:
+            raise ValueError("DASHBOARD_SESSION_SECRET must be set when APP_ENV=production")
+        secret = self.dashboard_session_secret.get_secret_value().strip()
+        if len(secret) < 32 or secret == pw:
+            raise ValueError(
+                "DASHBOARD_SESSION_SECRET must be >= 32 characters and distinct from admin password"
+            )
+        if not self.dashboard_cookie_secure:
+            raise ValueError("DASHBOARD_COOKIE_SECURE must be true when APP_ENV=production")
+        if not self.cors_allowed_origins or any(
+            origin.strip() == "*" for origin in self.cors_allowed_origins
+        ):
+            raise ValueError(
+                "CORS_ALLOWED_ORIGINS must specify explicit non-wildcard origins in production"
+            )
+        return self
 
 
 @lru_cache(maxsize=1)
