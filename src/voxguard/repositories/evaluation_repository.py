@@ -192,3 +192,58 @@ class EvaluationRepository:
         if row is None:
             return None
         return violation_orm_to_domain(row)
+
+    def count_consecutive_semantic_failures(
+        self,
+        *,
+        call_id: UUID,
+        policy_pack_version: str,
+    ) -> int:
+        """Count most recent consecutive semantic failures for a call and policy pack."""
+        rows = (
+            self._session.execute(
+                select(EvaluationResultORM.semantic_status)
+                .where(
+                    EvaluationResultORM.call_id == call_id,
+                    EvaluationResultORM.policy_pack_version == policy_pack_version,
+                    EvaluationResultORM.evaluation_mode == "combined",
+                )
+                .order_by(EvaluationResultORM.created_at.desc(), EvaluationResultORM.id.desc())
+                .limit(20)
+            )
+            .scalars()
+            .all()
+        )
+        streak = 0
+        for status_val in rows:
+            if status_val == "failed":
+                streak += 1
+            else:
+                break
+        return streak
+
+    def get_evaluation_counts_by_status_mode(self) -> dict[tuple[str, str], int]:
+        """Return aggregated evaluation counts grouped by (status, evaluation_mode)."""
+        rows = self._session.execute(
+            select(
+                EvaluationResultORM.status,
+                EvaluationResultORM.evaluation_mode,
+                func.count(),
+            ).group_by(EvaluationResultORM.status, EvaluationResultORM.evaluation_mode)
+        ).all()
+        return {(str(status_val), str(mode_val)): int(cnt) for status_val, mode_val, cnt in rows}
+
+    def get_semantic_failure_counts_by_category(self) -> dict[str, int]:
+        """Return counts of semantic failures grouped by bounded error category."""
+        rows = self._session.execute(
+            select(
+                EvaluationResultORM.semantic_error_category,
+                func.count(),
+            )
+            .where(
+                EvaluationResultORM.semantic_status == "failed",
+                EvaluationResultORM.semantic_error_category.is_not(None),
+            )
+            .group_by(EvaluationResultORM.semantic_error_category)
+        ).all()
+        return {str(cat): int(cnt) for cat, cnt in rows if cat is not None}

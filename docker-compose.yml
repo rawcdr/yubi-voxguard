@@ -1,0 +1,174 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-voxguard}
+      POSTGRES_USER: ${POSTGRES_USER:-voxguard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-voxguard}
+    ports:
+      - "5432:5432"
+    volumes:
+      - voxguard_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-voxguard} -d ${POSTGRES_DB:-voxguard}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - voxguard_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-voxguard}:${POSTGRES_PASSWORD:-voxguard}@postgres:5432/${POSTGRES_DB:-voxguard}
+    command: ["alembic", "upgrade", "head"]
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      APP_NAME: ${APP_NAME:-VoxGuard}
+      APP_ENV: ${APP_ENV:-production}
+      DEBUG: "false"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-voxguard}:${POSTGRES_PASSWORD:-voxguard}@postgres:5432/${POSTGRES_DB:-voxguard}
+      REDIS_URL: redis://redis:6379/0
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_LLM_MODEL: ${GROQ_LLM_MODEL:-openai/gpt-oss-120b}
+      GROQ_STT_MODEL: ${GROQ_STT_MODEL:-whisper-large-v3-turbo}
+      EVALUATION_QUEUE_NAME: ${EVALUATION_QUEUE_NAME:-voxguard.evaluations}
+      CELERY_WORKER_CONCURRENCY: ${CELERY_WORKER_CONCURRENCY:-4}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_NAME: ${APP_NAME:-VoxGuard}
+      APP_ENV: ${APP_ENV:-production}
+      DEBUG: "false"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-voxguard}:${POSTGRES_PASSWORD:-voxguard}@postgres:5432/${POSTGRES_DB:-voxguard}
+      REDIS_URL: redis://redis:6379/0
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_LLM_MODEL: ${GROQ_LLM_MODEL:-openai/gpt-oss-120b}
+      EVALUATION_QUEUE_NAME: ${EVALUATION_QUEUE_NAME:-voxguard.evaluations}
+      CELERY_WORKER_CONCURRENCY: ${CELERY_WORKER_CONCURRENCY:-4}
+    command:
+      [
+        "celery",
+        "-A",
+        "voxguard.workers.tasks.celery_app",
+        "worker",
+        "--loglevel=INFO",
+        "--queues=voxguard.evaluations",
+        "--concurrency=4",
+      ]
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "celery -A voxguard.workers.tasks.celery_app inspect ping -d celery@$$HOSTNAME --timeout 5",
+        ]
+      interval: 15s
+      timeout: 8s
+      retries: 5
+      start_period: 15s
+
+  dispatcher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_NAME: ${APP_NAME:-VoxGuard}
+      APP_ENV: ${APP_ENV:-production}
+      DEBUG: "false"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-voxguard}:${POSTGRES_PASSWORD:-voxguard}@postgres:5432/${POSTGRES_DB:-voxguard}
+      REDIS_URL: redis://redis:6379/0
+      EVALUATION_QUEUE_NAME: ${EVALUATION_QUEUE_NAME:-voxguard.evaluations}
+    command:
+      [
+        "celery",
+        "-A",
+        "voxguard.workers.tasks.celery_app",
+        "beat",
+        "--loglevel=INFO",
+        "--schedule=/tmp/celerybeat-schedule",
+      ]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import pathlib, sys; sys.exit(0 if any(b'beat' in p.read_bytes() for p in pathlib.Path('/proc').glob('[0-9]*/cmdline')) else 1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  voxguard_postgres_data:
+  voxguard_redis_data:

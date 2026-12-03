@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import Depends, Request
+from redis import Redis
 from sqlalchemy.orm import Session, sessionmaker
 
 from voxguard.audio import AudioProcessor, FFmpegAudioProcessor
@@ -11,12 +12,21 @@ from voxguard.core.config import Settings, get_settings
 from voxguard.llm import GroqLLMJudgeProvider, LLMJudgeProvider
 from voxguard.repositories.audit_job_repository import AuditJobRepository
 from voxguard.repositories.call_repository import CallRepository
+from voxguard.repositories.evaluation_job_repository import EvaluationJobRepository
 from voxguard.repositories.evaluation_repository import EvaluationRepository
 from voxguard.repositories.policy_repository import PolicyRepository
 from voxguard.services.audio_transcription_service import AudioTranscriptionService
+from voxguard.services.evaluation_job_service import EvaluationJobService
 from voxguard.services.evaluation_service import EvaluationService
 from voxguard.services.ingestion_service import CallIngestionService
 from voxguard.transcription import GroqTranscriptionProvider, TranscriptionProvider
+from voxguard.workers.celery_app import celery_app
+from voxguard.workers.dispatcher import (
+    CeleryJobPublisher,
+    JobPublisher,
+    OutboxDispatcherService,
+)
+from voxguard.workers.redis_infra import create_redis_client
 
 
 def get_db_session(request: Request) -> Iterator[Session]:
@@ -58,6 +68,31 @@ def get_evaluation_repository(
 ) -> EvaluationRepository:
     """Provide EvaluationRepository bound to the current DB session."""
     return EvaluationRepository(session)
+
+
+def get_evaluation_job_repository(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> EvaluationJobRepository:
+    """Provide EvaluationJobRepository bound to the current DB session."""
+    return EvaluationJobRepository(session)
+
+
+def get_redis_client(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Redis:
+    """Provide timeout-bounded Redis client stored on app state when available."""
+    client: Redis | None = getattr(request.app.state, "redis_client", None)
+    if client is not None:
+        return client
+    return create_redis_client(settings)
+
+
+def get_job_publisher(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> JobPublisher:
+    """Provide CeleryJobPublisher configured for the evaluation queue."""
+    return CeleryJobPublisher(celery_app, queue_name=settings.evaluation_queue_name)
 
 
 def get_ingestion_service(
@@ -144,4 +179,35 @@ def get_evaluation_service(
         evaluation_repository=evaluation_repo,
         llm_provider=llm_provider,
         prompt_version=settings.llm_prompt_version,
+        max_sync_semantic_failures=settings.sync_semantic_failure_streak_limit,
+    )
+
+
+def get_outbox_dispatcher(
+    settings: Annotated[Settings, Depends(get_settings)],
+    job_repo: Annotated[EvaluationJobRepository, Depends(get_evaluation_job_repository)],
+    publisher: Annotated[JobPublisher, Depends(get_job_publisher)],
+) -> OutboxDispatcherService:
+    """Provide OutboxDispatcherService wired with DB repository and broker publisher."""
+    return OutboxDispatcherService(
+        job_repository=job_repo,
+        publisher=publisher,
+        retry_base_seconds=settings.evaluation_job_retry_base_seconds,
+    )
+
+
+def get_evaluation_job_service(
+    settings: Annotated[Settings, Depends(get_settings)],
+    call_repo: Annotated[CallRepository, Depends(get_call_repository)],
+    policy_repo: Annotated[PolicyRepository, Depends(get_policy_repository)],
+    job_repo: Annotated[EvaluationJobRepository, Depends(get_evaluation_job_repository)],
+    dispatcher: Annotated[OutboxDispatcherService, Depends(get_outbox_dispatcher)],
+) -> EvaluationJobService:
+    """Provide EvaluationJobService wired with outbox dispatcher."""
+    return EvaluationJobService(
+        call_repository=call_repo,
+        policy_repository=policy_repo,
+        job_repository=job_repo,
+        dispatcher=dispatcher,
+        default_max_attempts=settings.evaluation_job_max_attempts,
     )

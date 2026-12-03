@@ -130,7 +130,10 @@ class ViolationResponse(BaseModel):
     timestamp: datetime
     source: FindingSource = FindingSource.DETERMINISTIC
     reasoning_summary: str | None = None
-    confidence: float | None = None
+    confidence: float | None = Field(
+        default=None,
+        description="Heuristic judge confidence signal in [0.0, 1.0], not calibrated probability.",
+    )
     recommended_action: str | None = None
 
     @classmethod

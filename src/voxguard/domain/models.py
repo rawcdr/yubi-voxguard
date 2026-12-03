@@ -9,14 +9,17 @@ from voxguard.core.exceptions import DomainValidationError
 from voxguard.domain.enums import (
     AuditJobStatus,
     CallStatus,
+    EvaluationJobStatus,
     EvaluationMode,
     EvaluationStatus,
     FindingSource,
+    OutboxEventStatus,
     PolicyCategory,
     SemanticEvaluationStatus,
     Severity,
     SpeakerRole,
     validate_audit_job_transition,
+    validate_evaluation_job_transition,
 )
 
 
@@ -266,6 +269,7 @@ class Violation:
     char_start: int | None = None
     char_end: int | None = None
     reasoning_summary: str | None = None
+    # Heuristic severity/judge confidence signal in [0.0, 1.0], NOT a calibrated probability.
     confidence: float | None = None
     recommended_action: str | None = None
     fingerprint: str = ""
@@ -297,7 +301,11 @@ class Violation:
 
 @dataclass(frozen=True, slots=True)
 class EvaluationResult:
-    """Aggregate safety verification outcome for a call."""
+    """Aggregate safety verification outcome for a call.
+
+    Note: ``confidence`` is a bounded heuristic aggregation signal in [0.0, 1.0],
+    not a calibrated probability distribution.
+    """
 
     call_id: UUID
     status: EvaluationStatus
@@ -350,3 +358,149 @@ class EvaluationResult:
             "created_at",
             ensure_utc(self.created_at, "evaluation_result.created_at"),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationJob:
+    """Authoritative database-backed asynchronous evaluation job."""
+
+    call_id: UUID
+    id: UUID = field(default_factory=uuid4)
+    evaluation_mode: EvaluationMode = EvaluationMode.COMBINED
+    policy_ids: tuple[UUID, ...] | None = None
+    status: EvaluationJobStatus = EvaluationJobStatus.QUEUED
+    attempt_count: int = 0
+    max_attempts: int = 3
+    evaluation_id: UUID | None = None
+    error_category: str | None = None
+    error_message: str | None = None
+    correlation_id: str | None = None
+    worker_id: str | None = None
+    lease_expires_at: datetime | None = None
+    next_retry_at: datetime | None = None
+    idempotency_key: str | None = None
+    created_at: datetime = field(default_factory=utc_now)
+    started_at: datetime | None = None
+    updated_at: datetime = field(default_factory=utc_now)
+    completed_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.evaluation_mode, EvaluationMode):
+            object.__setattr__(self, "evaluation_mode", EvaluationMode(self.evaluation_mode))
+        if not isinstance(self.status, EvaluationJobStatus):
+            object.__setattr__(self, "status", EvaluationJobStatus(self.status))
+        if self.attempt_count < 0 or self.max_attempts < 1:
+            raise DomainValidationError("Invalid attempt_count or max_attempts on EvaluationJob")
+        object.__setattr__(
+            self, "created_at", ensure_utc(self.created_at, "evaluation_job.created_at")
+        )
+        object.__setattr__(
+            self, "updated_at", ensure_utc(self.updated_at, "evaluation_job.updated_at")
+        )
+        if self.started_at is not None:
+            object.__setattr__(
+                self, "started_at", ensure_utc(self.started_at, "evaluation_job.started_at")
+            )
+        if self.completed_at is not None:
+            object.__setattr__(
+                self, "completed_at", ensure_utc(self.completed_at, "evaluation_job.completed_at")
+            )
+        if self.lease_expires_at is not None:
+            object.__setattr__(
+                self,
+                "lease_expires_at",
+                ensure_utc(self.lease_expires_at, "evaluation_job.lease_expires_at"),
+            )
+        if self.next_retry_at is not None:
+            object.__setattr__(
+                self,
+                "next_retry_at",
+                ensure_utc(self.next_retry_at, "evaluation_job.next_retry_at"),
+            )
+
+    def transition_to(
+        self,
+        new_status: EvaluationJobStatus,
+        *,
+        error_category: str | None = None,
+        error_message: str | None = None,
+        worker_id: str | None = None,
+        evaluation_id: UUID | None = None,
+        lease_expires_at: datetime | None = None,
+        next_retry_at: datetime | None = None,
+        at: datetime | None = None,
+    ) -> "EvaluationJob":
+        """Transition EvaluationJob to a valid target status and return updated instance."""
+        validate_evaluation_job_transition(self.status, new_status)
+        now = ensure_utc(at, "evaluation_job.updated_at") if at is not None else utc_now()
+        next_started_at = self.started_at
+        next_completed_at = self.completed_at
+        next_attempt_count = self.attempt_count
+
+        if new_status == EvaluationJobStatus.RUNNING:
+            if next_started_at is None:
+                next_started_at = now
+            next_attempt_count += 1
+        elif new_status in (
+            EvaluationJobStatus.COMPLETED,
+            EvaluationJobStatus.FAILED,
+            EvaluationJobStatus.CANCELLED,
+        ):
+            next_completed_at = now
+        elif new_status == EvaluationJobStatus.QUEUED and self.status == EvaluationJobStatus.FAILED:
+            next_completed_at = None
+
+        return EvaluationJob(
+            id=self.id,
+            call_id=self.call_id,
+            evaluation_mode=self.evaluation_mode,
+            policy_ids=self.policy_ids,
+            status=new_status,
+            attempt_count=next_attempt_count,
+            max_attempts=self.max_attempts,
+            evaluation_id=evaluation_id if evaluation_id is not None else self.evaluation_id,
+            error_category=error_category,
+            error_message=error_message,
+            correlation_id=self.correlation_id,
+            worker_id=worker_id,
+            lease_expires_at=lease_expires_at,
+            next_retry_at=next_retry_at,
+            idempotency_key=self.idempotency_key,
+            created_at=self.created_at,
+            started_at=next_started_at,
+            updated_at=now,
+            completed_at=next_completed_at,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class OutboxEvent:
+    """Durable transactional outbox record decoupling DB commit from Redis dispatch."""
+
+    aggregate_type: str
+    aggregate_id: UUID
+    event_type: str
+    payload: dict[str, Any]
+    id: UUID = field(default_factory=uuid4)
+    status: OutboxEventStatus = OutboxEventStatus.PENDING
+    attempt_count: int = 0
+    available_at: datetime = field(default_factory=utc_now)
+    published_at: datetime | None = None
+    last_error: str | None = None
+    created_at: datetime = field(default_factory=utc_now)
+    updated_at: datetime = field(default_factory=utc_now)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.status, OutboxEventStatus):
+            object.__setattr__(self, "status", OutboxEventStatus(self.status))
+        if self.attempt_count < 0:
+            raise DomainValidationError("OutboxEvent attempt_count must be non-negative")
+        object.__setattr__(
+            self, "available_at", ensure_utc(self.available_at, "outbox.available_at")
+        )
+        object.__setattr__(self, "created_at", ensure_utc(self.created_at, "outbox.created_at"))
+        object.__setattr__(self, "updated_at", ensure_utc(self.updated_at, "outbox.updated_at"))
+        if self.published_at is not None:
+            object.__setattr__(
+                self, "published_at", ensure_utc(self.published_at, "outbox.published_at")
+            )

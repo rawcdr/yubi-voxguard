@@ -8,6 +8,7 @@ from contextvars import ContextVar, Token
 from datetime import UTC, datetime
 
 _GROQ_KEY_PATTERN = re.compile(r"gsk_[A-Za-z0-9]{10,}")
+_URL_CREDENTIAL_PATTERN = re.compile(r"(://[^:\s/@]+:)([^@\s]+)(@)")
 _STANDARD_LOG_ATTRS = frozenset(logging.LogRecord("", 0, "", 0, "", (), None).__dict__.keys()) | {
     "correlation_id",
     "message",
@@ -50,6 +51,7 @@ class SensitiveDataFilter(logging.Filter):
 
     def _redact(self, text: str) -> str:
         redacted = _GROQ_KEY_PATTERN.sub("[REDACTED_GROQ_KEY]", text)
+        redacted = _URL_CREDENTIAL_PATTERN.sub(r"\1[REDACTED]\3", redacted)
         for secret in self._secrets:
             if secret in redacted:
                 redacted = redacted.replace(secret, "[REDACTED]")

@@ -53,6 +53,8 @@ def test_alembic_upgrade_and_downgrade_roundtrip(tmp_path: Path) -> None:
             "conversations",
             "conversation_turns",
             "audit_jobs",
+            "evaluation_jobs",
+            "outbox_events",
             "policies",
             "violations",
             "evaluation_results",

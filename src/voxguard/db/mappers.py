@@ -1,12 +1,15 @@
 """Explicit mappers between SQLAlchemy ORM rows and pure domain entities."""
 
 from collections.abc import Sequence
+from uuid import UUID
 
 from voxguard.db.models import (
     AuditJobORM,
     CallORM,
     ConversationTurnORM,
+    EvaluationJobORM,
     EvaluationResultORM,
+    OutboxEventORM,
     PolicyORM,
     TranscriptionRecordORM,
     ViolationORM,
@@ -14,9 +17,11 @@ from voxguard.db.models import (
 from voxguard.domain.enums import (
     AuditJobStatus,
     CallStatus,
+    EvaluationJobStatus,
     EvaluationMode,
     EvaluationStatus,
     FindingSource,
+    OutboxEventStatus,
     PolicyCategory,
     SemanticEvaluationStatus,
     Severity,
@@ -27,7 +32,9 @@ from voxguard.domain.models import (
     Call,
     Conversation,
     ConversationTurn,
+    EvaluationJob,
     EvaluationResult,
+    OutboxEvent,
     Violation,
 )
 from voxguard.domain.policy import PolicyDefinition, RuleConfig
@@ -200,4 +207,50 @@ def evaluation_orm_to_domain(row: EvaluationResultORM) -> EvaluationResult:
         idempotency_key=row.idempotency_key,
         error=row.error,
         created_at=row.created_at,
+    )
+
+
+def evaluation_job_orm_to_domain(row: EvaluationJobORM) -> EvaluationJob:
+    """Map EvaluationJobORM to domain EvaluationJob."""
+    policy_ids = (
+        tuple(UUID(str(pid)) for pid in row.policy_ids) if row.policy_ids is not None else None
+    )
+    return EvaluationJob(
+        id=row.id,
+        call_id=row.call_id,
+        evaluation_mode=EvaluationMode(row.evaluation_mode),
+        policy_ids=policy_ids,
+        status=EvaluationJobStatus(row.status),
+        attempt_count=row.attempt_count,
+        max_attempts=row.max_attempts,
+        evaluation_id=row.evaluation_id,
+        error_category=row.error_category,
+        error_message=row.error_message,
+        correlation_id=row.correlation_id,
+        worker_id=row.worker_id,
+        lease_expires_at=row.lease_expires_at,
+        next_retry_at=row.next_retry_at,
+        idempotency_key=row.idempotency_key,
+        created_at=row.created_at,
+        started_at=row.started_at,
+        updated_at=row.updated_at,
+        completed_at=row.completed_at,
+    )
+
+
+def outbox_event_orm_to_domain(row: OutboxEventORM) -> OutboxEvent:
+    """Map OutboxEventORM to domain OutboxEvent."""
+    return OutboxEvent(
+        id=row.id,
+        aggregate_type=row.aggregate_type,
+        aggregate_id=row.aggregate_id,
+        event_type=row.event_type,
+        payload=dict(row.payload),
+        status=OutboxEventStatus(row.status),
+        attempt_count=row.attempt_count,
+        available_at=row.available_at,
+        published_at=row.published_at,
+        last_error=row.last_error,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
     )

@@ -10,6 +10,11 @@ from voxguard.schemas.call import (
     TurnResponse,
 )
 from voxguard.schemas.common import ErrorResponse, PaginatedCallsResponse
+from voxguard.schemas.evaluation_job import (
+    CreateEvaluationJobRequest,
+    EvaluationJobResponse,
+    PaginatedEvaluationJobsResponse,
+)
 from voxguard.schemas.policy import (
     CallEvaluationResponse,
     EvaluateCallRequest,
@@ -36,10 +41,13 @@ __all__ = [
     "CallIngestResponse",
     "CallResponse",
     "CallTurnsResponse",
+    "CreateEvaluationJobRequest",
     "ErrorResponse",
     "EvaluateCallRequest",
+    "EvaluationJobResponse",
     "EvaluationResultResponse",
     "PaginatedCallsResponse",
+    "PaginatedEvaluationJobsResponse",
     "PaginatedEvaluationsResponse",
     "PaginatedPoliciesResponse",
     "PaginatedViolationsResponse",

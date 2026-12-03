@@ -14,6 +14,10 @@ dependencies = [
     "sqlalchemy~=2.1.9",
     "alembic~=1.20.1",
     "python-multipart~=0.0.34",
+    "psycopg[binary]>=3.2,<4",
+    "redis>=6.1,<8",
+    "celery[redis]>=5.4,<6",
+    "packaging>=24.0",
 ]
 
 [dependency-groups]
@@ -54,3 +58,11 @@ warn_return_any = true
 warn_unused_configs = true
 mypy_path = "src"
 packages = ["voxguard"]
+
+[[tool.mypy.overrides]]
+module = ["celery", "celery.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["voxguard.workers.tasks"]
+disallow_untyped_decorators = false

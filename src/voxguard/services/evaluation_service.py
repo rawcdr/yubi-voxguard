@@ -52,7 +52,9 @@ def _compute_policy_pack_version(policies: Sequence[PolicyDefinition]) -> str:
             "name": p.name,
             "version": p.version,
             "severity": p.severity.value,
-            "rules": [r.rule_id for r in p.rules if r.enabled],
+            "rules": [
+                r.to_dict() for r in sorted(p.rules, key=lambda item: item.rule_id) if r.enabled
+            ],
         }
         for p in sorted(policies, key=lambda item: (item.name, item.version))
     ]
@@ -104,12 +106,12 @@ def _overlaps_deterministic(
     finding: ValidatedSemanticFinding,
     deterministic_violations: Sequence[Violation],
 ) -> bool:
-    """Return True if a semantic finding overlaps an existing deterministic finding."""
+    """Return True if a semantic finding overlaps a span-grounded deterministic finding."""
     for det in deterministic_violations:
         if det.policy_id != finding.policy_id or det.turn_id != finding.turn_id:
             continue
         if det.char_start is None or det.char_end is None:
-            return True
+            continue
         if det.char_start < finding.char_end and finding.char_start < det.char_end:
             return True
     return False
@@ -126,12 +128,14 @@ class EvaluationService:
         evaluation_repository: EvaluationRepository,
         llm_provider: LLMJudgeProvider | None = None,
         prompt_version: str = DEFAULT_PROMPT_VERSION,
+        max_sync_semantic_failures: int = 5,
     ) -> None:
         self._call_repo = call_repository
         self._policy_repo = policy_repository
         self._eval_repo = evaluation_repository
         self._llm_provider = llm_provider
         self._prompt_version = prompt_version
+        self._max_sync_semantic_failures = max_sync_semantic_failures
 
     def ensure_policies_seeded(self) -> None:
         """Ensure the default demonstration policy pack is present in the registry."""
@@ -240,85 +244,106 @@ class EvaluationService:
 
         if mode == EvaluationMode.COMBINED and turns and active_policies:
             used_prompt_version = self._prompt_version
-            try:
-                validated_findings = self._evaluate_semantic(
-                    call_id=call_id,
-                    turns=turns,
-                    active_policies=active_policies,
+            failure_streak = self._eval_repo.count_consecutive_semantic_failures(
+                call_id=call_id,
+                policy_pack_version=policy_pack_version,
+            )
+            if failure_streak >= self._max_sync_semantic_failures:
+                semantic_status = SemanticEvaluationStatus.FAILED
+                semantic_error_category = "semantic_retry_budget_exceeded"
+                semantic_error_message = (
+                    f"Consecutive semantic failure streak ({failure_streak}) exceeded bound"
                 )
-                semantic_status = SemanticEvaluationStatus.COMPLETED
-                seen_sem_fingerprints: set[str] = set()
-                for finding in validated_findings:
-                    if _overlaps_deterministic(finding, det_violations):
-                        continue
-                    fingerprint = compute_violation_fingerprint(
+                logger.warning(
+                    "Consecutive semantic failure limit reached; skipping upstream call",
+                    extra={
+                        "event": "call.evaluation.semantic_budget_exceeded",
+                        "call_id": str(call_id),
+                        "evaluation_id": str(evaluation_id),
+                        "failure_streak": failure_streak,
+                        "error_category": semantic_error_category,
+                    },
+                )
+            else:
+                try:
+                    validated_findings = self._evaluate_semantic(
                         call_id=call_id,
-                        policy_id=finding.policy_id,
-                        policy_version=finding.policy_version,
-                        rule_id=finding.rule_id,
-                        turn_id=finding.turn_id,
-                        char_start=finding.char_start,
-                        char_end=finding.char_end,
-                        evidence=finding.evidence,
-                        source=FindingSource.LLM.value,
+                        turns=turns,
+                        active_policies=active_policies,
                     )
-                    if fingerprint in seen_sem_fingerprints:
-                        continue
-                    seen_sem_fingerprints.add(fingerprint)
-                    sem_violations.append(
-                        Violation(
-                            id=uuid4(),
+                    semantic_status = SemanticEvaluationStatus.COMPLETED
+                    seen_sem_fingerprints: set[str] = set()
+                    for finding in validated_findings:
+                        if _overlaps_deterministic(finding, det_violations):
+                            continue
+                        fingerprint = compute_violation_fingerprint(
                             call_id=call_id,
-                            evaluation_id=evaluation_id,
                             policy_id=finding.policy_id,
                             policy_version=finding.policy_version,
                             rule_id=finding.rule_id,
                             turn_id=finding.turn_id,
                             char_start=finding.char_start,
                             char_end=finding.char_end,
-                            severity=finding.severity,
                             evidence=finding.evidence,
-                            fingerprint=fingerprint,
-                            timestamp=now,
-                            source=FindingSource.LLM,
-                            reasoning_summary=finding.reasoning_summary,
-                            confidence=finding.confidence,
-                            recommended_action=finding.recommended_action,
+                            source=FindingSource.LLM.value,
                         )
+                        if fingerprint in seen_sem_fingerprints:
+                            continue
+                        seen_sem_fingerprints.add(fingerprint)
+                        sem_violations.append(
+                            Violation(
+                                id=uuid4(),
+                                call_id=call_id,
+                                evaluation_id=evaluation_id,
+                                policy_id=finding.policy_id,
+                                policy_version=finding.policy_version,
+                                rule_id=finding.rule_id,
+                                turn_id=finding.turn_id,
+                                char_start=finding.char_start,
+                                char_end=finding.char_end,
+                                severity=finding.severity,
+                                evidence=finding.evidence,
+                                fingerprint=fingerprint,
+                                timestamp=now,
+                                source=FindingSource.LLM,
+                                reasoning_summary=finding.reasoning_summary,
+                                confidence=finding.confidence,
+                                recommended_action=finding.recommended_action,
+                            )
+                        )
+                except SemanticEvaluationError as exc:
+                    semantic_status = SemanticEvaluationStatus.FAILED
+                    semantic_error_category = exc.error_category
+                    semantic_error_message = exc.message
+                    logger.warning(
+                        "Semantic evaluation failed; deterministic findings preserved",
+                        extra={
+                            "event": "call.evaluation.semantic_failed",
+                            "call_id": str(call_id),
+                            "evaluation_id": str(evaluation_id),
+                            "error_category": semantic_error_category,
+                            "llm_provider": llm_provider_name,
+                            "llm_model": llm_model_name,
+                            "prompt_version": self._prompt_version,
+                        },
                     )
-            except SemanticEvaluationError as exc:
-                semantic_status = SemanticEvaluationStatus.FAILED
-                semantic_error_category = exc.error_category
-                semantic_error_message = exc.message
-                logger.warning(
-                    "Semantic evaluation failed; deterministic findings preserved",
-                    extra={
-                        "event": "call.evaluation.semantic_failed",
-                        "call_id": str(call_id),
-                        "evaluation_id": str(evaluation_id),
-                        "error_category": semantic_error_category,
-                        "llm_provider": llm_provider_name,
-                        "llm_model": llm_model_name,
-                        "prompt_version": self._prompt_version,
-                    },
-                )
-            except Exception as exc:
-                semantic_status = SemanticEvaluationStatus.FAILED
-                semantic_error_category = "unexpected_provider_error"
-                semantic_error_message = f"{type(exc).__name__}: unexpected semantic failure"
-                logger.warning(
-                    "Unexpected semantic evaluation failure; deterministic findings preserved",
-                    extra={
-                        "event": "call.evaluation.semantic_failed",
-                        "call_id": str(call_id),
-                        "evaluation_id": str(evaluation_id),
-                        "error_category": semantic_error_category,
-                        "error_type": type(exc).__name__,
-                        "llm_provider": llm_provider_name,
-                        "llm_model": llm_model_name,
-                        "prompt_version": self._prompt_version,
-                    },
-                )
+                except Exception as exc:
+                    semantic_status = SemanticEvaluationStatus.FAILED
+                    semantic_error_category = "unexpected_provider_error"
+                    semantic_error_message = f"{type(exc).__name__}: unexpected semantic failure"
+                    logger.warning(
+                        "Unexpected semantic evaluation failure; deterministic findings preserved",
+                        extra={
+                            "event": "call.evaluation.semantic_failed",
+                            "call_id": str(call_id),
+                            "evaluation_id": str(evaluation_id),
+                            "error_category": semantic_error_category,
+                            "error_type": type(exc).__name__,
+                            "llm_provider": llm_provider_name,
+                            "llm_model": llm_model_name,
+                            "prompt_version": self._prompt_version,
+                        },
+                    )
 
         violations = det_violations + sem_violations
 

@@ -4,7 +4,7 @@
 
 VoxGuard is a production-oriented validation framework designed to continuously audit autonomous voice agents operating at a target scale of 100,000 daily calls, detecting policy violations and safety breaches.
 
-> **Current Phase:** **Phase 4 (LLM-as-a-Judge Semantic Evaluation)** — Adds a pluggable `LLMJudgeProvider` (`GroqLLMJudgeProvider` with `openai/gpt-oss-120b`), prompt-injection-resistant versioned prompts (`semantic-judge-v1.0`), strict Pydantic + exact character-offset validation, hybrid deterministic + semantic aggregation (`deterministic_only` vs `combined` modes) with overlap deduplication and fail-closed `PARTIAL` status, Alembic migration `0004`, a 16-sample semantic dataset, and hybrid precision/recall/F1 benchmarking. Redis/Celery queues, multi-worker pipelines, and UI dashboards remain deferred to later phases.
+> **Current Phase:** **Phase 5 (Asynchronous Processing, Queue Infrastructure & Scalability)** — Adds production PostgreSQL (`psycopg` v3), Redis message broker, JSON-only Celery workers, a durable **transactional outbox** (`outbox_events`) + authoritative `evaluation_jobs` state machine, crash lease recovery, bounded exponential backoff retries, liveness/readiness/Prometheus monitoring, Alembic migration `0005`, multi-service `docker-compose.yml`, and end-to-end load benchmarking. UI/dashboard remains deferred to Phase 6.
 
 ---
 
@@ -14,7 +14,8 @@ VoxGuard is a production-oriented validation framework designed to continuously 
 - **Dependency Management:** `uv` (`pyproject.toml` + `uv.lock`)
 - **API Framework:** FastAPI + Uvicorn + `python-multipart`
 - **Validation & Settings:** Pydantic v2 + Pydantic Settings + `python-dotenv`
-- **Persistence & Migrations:** SQLAlchemy 2.x + Alembic (`0001`–`0004`, SQLite locally, PostgreSQL-compatible)
+- **Persistence & Migrations:** SQLAlchemy 2.x + Alembic (`0001`–`0005`, PostgreSQL 16 via `psycopg` v3 for production, SQLite for lightweight local/unit tests)
+- **Async Queue & Workers:** Redis 7 broker + Celery 5 (`json`-only serializer) + DB transactional outbox + worker lease recovery
 - **Audio Processing:** Native PCM WAV inspection + FFmpeg/FFprobe (`FFmpegAudioProcessor`)
 - **Policy & Semantic Engine:** Configurable JSON policy pack (`default_pack.json`) + ReDoS-guarded deterministic rule engine + Groq LLM-as-a-Judge (`phase4-hybrid-v1`)
 - **STT & LLM Client:** `groq` (`whisper-large-v3-turbo` STT, `openai/gpt-oss-120b` LLM)
@@ -149,7 +150,30 @@ uv run uvicorn voxguard.main:app --host 0.0.0.0 --port 8000 --reload
 
 - **Deterministic vs. Semantic Scope:** Deterministic rules execute in sub-5ms locally with `0` external dependencies and exact pattern precision. Semantic evaluation via Groq (`openai/gpt-oss-120b`) catches paraphrased commitments, euphemisms, and indirect credential solicitation (~2.7s per call in live inference).
 - **Prompt Injection Defense:** Transcripts are serialized as raw JSON strictly inside `<UNTRUSTED_TRANSCRIPT>` delimiters with explicit untrusted-data framing and strict Pydantic JSON validation (`extra="forbid"`).
-- **Next Scale Step (Deferred):** Running LLM-as-a-Judge across 100,000 daily calls synchronously in web workers is impractical; Phase 5 will introduce asynchronous Redis/worker queues and selective routing.
+- **Heuristic Confidence:** `confidence` values in `[0.0, 1.0]` are bounded heuristic signals (not calibrated statistical probabilities).
+
+---
+
+## Phase 5 Asynchronous Evaluation Jobs & Monitoring
+
+### Delivery Guarantee & State Machine
+
+VoxGuard uses **at-least-once delivery with idempotent execution** via a transactional outbox (`outbox_events`) so no job is stranded or duplicated across the PostgreSQL/Redis boundary:
+
+1. `POST /api/v1/calls/{call_id}/evaluation-jobs` atomically writes `EvaluationJob(status="queued")` + `OutboxEvent(status="pending")` in one DB transaction (`202 Accepted`), then performs best-effort fast-path Celery publish (`dispatched`). If Redis is unavailable, the job stays `queued` and is dispatched once Redis recovers.
+2. Celery workers pass **only `{job_id, correlation_id}`** (never transcripts or API keys), claim jobs atomically via fenced conditional SQL update (`queued|dispatched|retrying -> running`), and reuse `EvaluationService`.
+3. Retryable provider failures (`timeout`, `rate_limited`, `upstream_unavailable`) transition `running -> retrying` with exponential backoff up to `max_attempts`, preserving deterministic findings; permanent failures (`auth_failed`, `missing_credentials`, `bad_request`, schema mismatch) transition immediately to `failed`.
+4. The Beat `dispatcher` recovers expired `running` leases after worker crashes (`worker_crashed` / `retry_exhausted`).
+
+### Async Endpoints & Observability
+
+- `POST /api/v1/calls/{call_id}/evaluation-jobs` — Queue async evaluation (`mode="combined"|"deterministic_only"`, optional `policy_ids`, optional `idempotency_key`; `202 Accepted` or `200 OK` on replay)
+- `GET /api/v1/evaluation-jobs/{job_id}` — Fetch authoritative DB job state, attempts, timestamps, `evaluation_id`, and safe `error_category`
+- `GET /api/v1/calls/{call_id}/evaluation-jobs?status=completed&limit=20&offset=0` — Paginated async jobs per call
+- `POST /api/v1/evaluation-jobs/{job_id}/retry` — Safely re-queue an eligible `failed` job (`202 Accepted`, `409 Conflict` otherwise)
+- `GET /health` / `GET /health/live` — Process liveness probes (`200 OK`)
+- `GET /health/ready` — Dependency readiness check (`SELECT 1` DB + Redis `PING` + active worker heartbeats; returns `503` if degraded, supports `?require_worker=true`)
+- `GET /api/v1/ops/status` & `GET /metrics` — Bounded-cardinality operational metrics and Prometheus exposition (no `call_id` or transcript labels)
 
 ---
 
@@ -172,14 +196,25 @@ uv run mypy src scripts alembic
 uv run python scripts/benchmark_evaluation.py
 uv run python scripts/benchmark_semantic.py
 uv run python scripts/benchmark_semantic.py --live
+uv run python scripts/benchmark_async.py --calls 100 --concurrency 10
 uv run python scripts/benchmark_transcription.py
 ```
 
 ---
 
-## Docker
+## Docker & Docker Compose (Full Phase 5 Stack)
 
 ```bash
-docker build -t voxguard:phase4 .
-docker run --rm -p 8000:8000 voxguard:phase4
+# Start PostgreSQL 16, Redis 7, Alembic migrations, FastAPI, Celery worker, and outbox Beat dispatcher
+docker compose up -d --build
+
+# Optional: scale Celery workers concurrently
+docker compose up -d --scale worker=2
+
+# Verify readiness and operational metrics
+curl http://127.0.0.1:8000/health/ready?require_worker=true
+curl http://127.0.0.1:8000/metrics
+
+# Stop stack cleanly (add -v to remove persistent Postgres/Redis volumes)
+docker compose down
 ```

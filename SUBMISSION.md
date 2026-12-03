@@ -1,6 +1,6 @@
 # Yubi Engineering Campus Challenge — Technical Submission
 
-> **Status:** Phase 4 (LLM-as-a-Judge Semantic Evaluation) Complete. Redis/Celery worker queues and monitoring dashboard are deferred to subsequent phases.
+> **Status:** Phase 5 (Asynchronous Processing, PostgreSQL, Redis & Celery Scalability) Complete. Monitoring UI/dashboard remains deferred to Phase 6.
 
 ## 1. Project & Team Overview
 
@@ -10,49 +10,39 @@
 
 ## 2. Problem Understanding & Target Scale
 
-- **Objective:** Continuously audit autonomous voice agents at a target scale of 100,000 daily calls to detect policy breaches across both explicit rule violations and subtle contextual misconduct.
-- **Phases 0–4 Completed:** FastAPI foundation, idempotent call ingestion, FFmpeg + Groq STT transcription (`whisper-large-v3-turbo`), ReDoS-safe deterministic rules, and hybrid LLM-as-a-Judge semantic evaluation (`phase4-hybrid-v1`).
+- **Objective:** Continuously audit autonomous voice agents at a target scale of `100,000` daily calls (`1.157 calls/sec` sustained average, `5.79 calls/sec` at `5x` burst), combining sub-5ms deterministic policy checks with LLM semantic analysis without blocking ingestion APIs.
+- **Phases 0–5 Completed:** FastAPI foundation, idempotent call ingestion, FFmpeg + Groq STT (`whisper-large-v3-turbo`), ReDoS-safe deterministic rules, hybrid LLM-as-a-Judge (`openai/gpt-oss-120b`), and distributed PostgreSQL/Redis/Celery async job orchestration.
 
 ## 3. System Architecture
 
-- **Current State (Phase 4):** Layered FastAPI + SQLAlchemy 2.x + Alembic (`0001`–`0004`) platform combining a sub-5ms deterministic `PolicyRegistry` (Categories A–F) with a pluggable `LLMJudgeProvider` (`GroqLLMJudgeProvider` on `openai/gpt-oss-120b`) invoked when `mode="combined"`. Overlapping findings deduplicate safely while keeping separate deterministic and semantic summaries.
-- **Target Architecture (Phase 5+):** Redis/Celery distributed worker queues, PostgreSQL persistence, selective LLM routing for 100k/day cost control, and an audit operations dashboard.
+- **Production Infrastructure (`docker-compose.yml`):** Orchestrates `postgres:16-alpine` (persistent volume), `redis:7-alpine`, Alembic `migrate` (`0001`–`0005`), non-root `api`, scalable JSON-only Celery `worker` pool, and Beat `dispatcher`.
+- **Transactional Outbox:** `POST /api/v1/calls/{call_id}/evaluation-jobs` commits `EvaluationJob(queued)` and `OutboxEvent(pending)` atomically in PostgreSQL before attempting Redis publish, eliminating DB/queue dual-write failures.
+- **Delivery Semantics:** Provides **at-least-once delivery with idempotent execution** via atomic conditional DB job leases (`worker_id` + `lease_expires_at`) and unique `(call_id, idempotency_key)` constraints.
 
 ## 4. Safety Invariants & Verification Methodology
 
-- **Conversation & Audio Invariants (Phases 1–2):** Unique `external_call_id`, monotonic consecutive turns, verbatim transcripts, duration-bounded STT segments, non-overwrite audio protection, zero permanent raw audio retention.
-- **Deterministic & Hybrid Semantic Invariants (Phases 3–4):**
-  - **Deterministic Primacy:** Critical/high deterministic findings are never erased, downgraded, or overridden by LLM output or outages.
-  - **Exact Verbatim Grounding:** Every violation verifies `turn.content[char_start:char_end] == evidence`, registered `(policy_id, policy_version)`, and policy `severity` parity (`extra="forbid"` JSON schemas).
-  - **Fail-Closed Degradation:** Provider timeouts, rate limits, auth failures, or invalid schemas fail closed — returning `PARTIAL` (`score=0.0`) rather than `PASSED`, with non-poisoned retry idempotency keys (`:semerr:`).
-  - **Prompt Injection Defense:** Transcripts are serialized inside `<UNTRUSTED_TRANSCRIPT>` delimiters with system framing ignoring embedded instructions; transcripts and API keys never appear in logs.
+- **Authoritative State Machine:** Jobs follow DB-enforced transitions (`queued -> dispatched -> running -> completed | retrying | failed | cancelled`). Retryable LLM failures (`timeout`, `rate_limited`, `upstream_unavailable`) trigger exponential backoff; permanent failures fail fast; Beat sweeps recover crashed `running` worker leases.
+- **Deterministic Primacy & Fail-Closed Guarantee:** Deterministic findings are persisted and linked on `evaluation_id` even when semantic evaluation fails or retries. Semantic errors yield `PARTIAL` (`score=0.0`), never `PASSED`.
+- **Prompt & Data Hygiene:** Transcripts stay isolated in PostgreSQL and inside `<UNTRUSTED_TRANSCRIPT>` delimiters during LLM inference; Redis tasks carry only `{job_id, correlation_id}`; logs/metrics omit transcripts, API keys, and `call_id` labels.
+- **Confidence Note:** `confidence` values in `[0.0, 1.0]` are bounded heuristic signals, not calibrated statistical probabilities.
 
-## 5. Scalability & Throughput Design (100,000 Calls/Day)
+## 5. Scalability & Throughput Results
 
-- **Measured Local Baselines (SQLite WAL, Single-Process):**
-  - Call Ingestion (`500` calls, `8` turns/call): `287.7 calls/sec` (`mean=3.48 ms`).
-  - Audio Pipeline (`50` calls, `3.0s` WAV, mock STT): `28.9 calls/sec` (`mean=34.49 ms` local); live Groq Whisper probe `2331.82 ms`.
-  - Deterministic Evaluation (`200` calls): `202.8 evals/sec` (`mean=4.93 ms`, `p95=6.73 ms`).
-  - Live Groq LLM Judge Probe (`openai/gpt-oss-120b`, single call): `2706.96 ms`.
-- **Scaling Path:** Fast deterministic filtering handles baseline volume synchronously in <5ms, while Phase 5 queues will offload STT and semantic judging asynchronously across worker pools.
+- **Phase 5 Compose Load Test (`2` Celery workers x `4` concurrency, PostgreSQL 16 + Redis 7, `scripts/benchmark_async.py`):**
+  - `100` concurrent async deterministic calls (`10` clients): **`100/100` completed (`0` failures)**, submit throughput `11.06 calls/sec`, worker completion **`9.83 jobs/sec`**, queue wait `p50=26.9 ms` (`p95=548.4 ms`), E2E latency `p50=51.2 ms` (`p95=781.6 ms`, `p99=863.8 ms`).
+  - `2` live async `combined` Groq jobs (`openai/gpt-oss-120b`): **`2/2` completed**, E2E `p50=1248.9 ms` (`1.01 jobs/sec`).
+- **Prior Local Baselines:** Call ingestion `287.7 calls/sec` (SQLite), Audio/mock STT `28.9 calls/sec`, Deterministic rule accuracy on adversarial set `P=1.0000, R=0.8571, F1=0.9231`, Combined semantic dataset (mocked LLM) `P=1.0000, R=1.0000, F1=1.0000`.
 
 ## 6. Tech Stack & Implementation Details
 
-- Python 3.13.14, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x, Alembic (`0001`–`0004`), `groq` (`whisper-large-v3-turbo`, `openai/gpt-oss-120b`), FFmpeg, Docker, `pytest`, `ruff`, `mypy`.
+- Python 3.13.14, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x, Alembic (`0001`–`0005`), PostgreSQL 16 (`psycopg` v3), Redis 7, Celery 5 (`celery[redis]`, JSON-only), `groq` SDK, FFmpeg, Docker Compose, `pytest`, `ruff`, `mypy`.
+- Operational endpoints: `/health/live`, `/health/ready` (DB + Redis + worker heartbeats), `/api/v1/ops/status`, and Prometheus `/metrics`.
 
-## 7. Evaluation & Benchmarks
+## 7. Trade-offs, Bottlenecks & Future Work
 
-- **Phase 3 Adversarial Dataset (`20` calls, deterministic only):** `TP=12`, `FP=0`, `TN=6`, `FN=2` -> **`Precision=1.0000`**, **`Recall=0.8571`**, **`F1=0.9231`**.
-- **Phase 4 Semantic Dataset (`16` calls, `scripts/benchmark_semantic.py`, mocked LLM judge vs. deterministic):**
-  - Deterministic Only: `TP=4`, `FN=6` -> `Precision=1.0000`, `Recall=0.4000`, `F1=0.5714`.
-  - Semantic Only (Mock): `TP=9`, `FN=1` -> `Precision=1.0000`, `Recall=0.9000`, `F1=0.9474`.
-  - Combined Hybrid (Det + Mock LLM): `TP=10`, `FP=0`, `TN=6`, `FN=0` -> **`Precision=1.0000`**, **`Recall=1.0000`**, **`F1=1.0000`**.
-- **Live Groq Verification (`--live`):** End-to-end call against `openai/gpt-oss-120b` on a paraphrased commitment case passed schema/offset validation (`violation`, `demo_unauthorized_financial_commitments`, `2.71s`).
+- **100k Calls/Day Bottleneck:** While Postgres+Redis deterministic processing exceeds `5.79 calls/sec` (`5x` burst), full `combined` LLM judging (~1.25–2.32s/call) requires `>=12` concurrent LLM worker slots plus Groq RPM/TPM headroom (`~350 RPM` burst) or selective deterministic triage.
+- **Next Phase:** Audit operations UI dashboard and production deployment hardening.
 
-## 8. Trade-offs, Limitations & Future Work
+## 8. Setup & Reproduction Instructions
 
-- Combining fast deterministic rules with strict schema-grounded semantic judging eliminates regex blind spots without sacrificing `0`-FP safety invariants; synchronous LLM latency (~2.7s/call) makes Phase 5 worker queues and sampling essential for 100,000 daily calls.
-
-## 9. Setup & Reproduction Instructions
-
-See [README.md](./README.md) for setup, Alembic migrations, `pytest` suite, `benchmark_semantic.py`, and Docker verification.
+See [README.md](./README.md) for `docker compose up -d --build`, migrations, async job APIs, benchmarks, and `pytest` verification.

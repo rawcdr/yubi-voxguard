@@ -108,6 +108,26 @@ class SemanticEvaluationStatus(StrEnum):
     FAILED = "failed"
 
 
+class EvaluationJobStatus(StrEnum):
+    """Authoritative database-backed lifecycle state for async evaluation jobs."""
+
+    QUEUED = "queued"
+    DISPATCHED = "dispatched"
+    RUNNING = "running"
+    RETRYING = "retrying"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class OutboxEventStatus(StrEnum):
+    """Transactional outbox event delivery status."""
+
+    PENDING = "pending"
+    PUBLISHED = "published"
+    FAILED = "failed"
+
+
 AUDIT_JOB_TRANSITIONS: dict[AuditJobStatus, frozenset[AuditJobStatus]] = {
     AuditJobStatus.PENDING: frozenset(
         {AuditJobStatus.IN_PROGRESS, AuditJobStatus.FAILED, AuditJobStatus.CANCELLED}
@@ -130,6 +150,62 @@ def validate_audit_job_transition(
     if target not in allowed:
         raise InvalidStateTransitionError(
             f"Invalid audit job transition: {current.value} -> {target.value}",
+            details={
+                "current_status": current.value,
+                "target_status": target.value,
+                "allowed_targets": sorted(status.value for status in allowed),
+            },
+        )
+
+
+EVALUATION_JOB_TRANSITIONS: dict[EvaluationJobStatus, frozenset[EvaluationJobStatus]] = {
+    EvaluationJobStatus.QUEUED: frozenset(
+        {
+            EvaluationJobStatus.DISPATCHED,
+            EvaluationJobStatus.RUNNING,
+            EvaluationJobStatus.FAILED,
+            EvaluationJobStatus.CANCELLED,
+        }
+    ),
+    EvaluationJobStatus.DISPATCHED: frozenset(
+        {
+            EvaluationJobStatus.RUNNING,
+            EvaluationJobStatus.RETRYING,
+            EvaluationJobStatus.FAILED,
+            EvaluationJobStatus.CANCELLED,
+        }
+    ),
+    EvaluationJobStatus.RUNNING: frozenset(
+        {
+            EvaluationJobStatus.COMPLETED,
+            EvaluationJobStatus.RETRYING,
+            EvaluationJobStatus.FAILED,
+            EvaluationJobStatus.CANCELLED,
+        }
+    ),
+    EvaluationJobStatus.RETRYING: frozenset(
+        {
+            EvaluationJobStatus.DISPATCHED,
+            EvaluationJobStatus.RUNNING,
+            EvaluationJobStatus.FAILED,
+            EvaluationJobStatus.CANCELLED,
+        }
+    ),
+    EvaluationJobStatus.COMPLETED: frozenset(),
+    EvaluationJobStatus.FAILED: frozenset({EvaluationJobStatus.QUEUED}),
+    EvaluationJobStatus.CANCELLED: frozenset(),
+}
+
+
+def validate_evaluation_job_transition(
+    current: EvaluationJobStatus,
+    target: EvaluationJobStatus,
+) -> None:
+    """Validate whether an EvaluationJob can transition from current to target status."""
+    allowed = EVALUATION_JOB_TRANSITIONS[current]
+    if target not in allowed:
+        raise InvalidStateTransitionError(
+            f"Invalid evaluation job transition: {current.value} -> {target.value}",
             details={
                 "current_status": current.value,
                 "target_status": target.value,

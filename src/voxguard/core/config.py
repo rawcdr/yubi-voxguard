@@ -42,7 +42,27 @@ class Settings(BaseSettings):
     transcription_max_retries: int = Field(default=2, ge=0, le=5)
 
     database_url: str = Field(default="sqlite:///./voxguard.db", min_length=1)
+    database_pool_size: int = Field(default=10, ge=1, le=100)
+    database_max_overflow: int = Field(default=20, ge=0, le=100)
+    database_pool_timeout_seconds: float = Field(default=30.0, gt=0.0, le=300.0)
+
     redis_url: str = Field(default="redis://localhost:6379/0", min_length=1)
+    redis_socket_timeout_seconds: float = Field(default=5.0, gt=0.0, le=60.0)
+    redis_connect_timeout_seconds: float = Field(default=5.0, gt=0.0, le=60.0)
+
+    celery_broker_url: str | None = Field(default=None)
+    evaluation_queue_name: str = Field(default="voxguard.evaluations", min_length=1)
+    celery_worker_concurrency: int = Field(default=4, ge=1, le=64)
+    celery_task_soft_time_limit_seconds: int = Field(default=90, ge=5, le=3600)
+    celery_task_time_limit_seconds: int = Field(default=120, ge=10, le=7200)
+
+    evaluation_job_max_attempts: int = Field(default=3, ge=1, le=10)
+    evaluation_job_retry_base_seconds: float = Field(default=2.0, gt=0.0, le=300.0)
+    evaluation_job_stale_running_seconds: int = Field(default=180, ge=10, le=86400)
+    outbox_batch_size: int = Field(default=50, ge=1, le=500)
+    outbox_poll_interval_seconds: float = Field(default=1.0, gt=0.1, le=60.0)
+    worker_heartbeat_ttl_seconds: int = Field(default=30, ge=5, le=600)
+    sync_semantic_failure_streak_limit: int = Field(default=5, ge=1, le=50)
 
     log_level: LogLevel = Field(default="INFO")
 
@@ -60,7 +80,7 @@ class Settings(BaseSettings):
             return value.strip().upper()
         return value
 
-    @field_validator("groq_api_key", "audio_temp_directory", mode="before")
+    @field_validator("groq_api_key", "audio_temp_directory", "celery_broker_url", mode="before")
     @classmethod
     def _empty_optional_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
@@ -76,6 +96,7 @@ class Settings(BaseSettings):
         "llm_prompt_version",
         "database_url",
         "redis_url",
+        "evaluation_queue_name",
         mode="before",
     )
     @classmethod
@@ -88,6 +109,11 @@ class Settings(BaseSettings):
     def has_groq_api_key(self) -> bool:
         """Return True when a non-empty Groq API key is configured."""
         return self.groq_api_key is not None and bool(self.groq_api_key.get_secret_value().strip())
+
+    @property
+    def effective_celery_broker_url(self) -> str:
+        """Return Celery broker URL, defaulting to redis_url."""
+        return self.celery_broker_url if self.celery_broker_url else self.redis_url
 
 
 @lru_cache(maxsize=1)

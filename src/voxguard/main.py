@@ -15,6 +15,7 @@ from voxguard.api.middleware import CorrelationIdMiddleware
 from voxguard.api.routes import (
     audit_jobs_router,
     calls_router,
+    evaluation_jobs_router,
     evaluations_router,
     health_router,
     policies_router,
@@ -33,6 +34,7 @@ from voxguard.core.exceptions import (
 )
 from voxguard.core.logging import configure_logging, get_correlation_id
 from voxguard.db.session import create_db_engine, create_session_factory
+from voxguard.workers.redis_infra import create_redis_client
 
 logger = logging.getLogger(__name__)
 
@@ -184,8 +186,18 @@ def create_app(
     configure_logging(log_level=resolved_settings.log_level, secrets=secrets)
 
     owns_engine = engine is None
-    db_engine = engine if engine is not None else create_db_engine(resolved_settings.database_url)
+    db_engine = (
+        engine
+        if engine is not None
+        else create_db_engine(
+            resolved_settings.database_url,
+            pool_size=resolved_settings.database_pool_size,
+            max_overflow=resolved_settings.database_max_overflow,
+            pool_timeout=resolved_settings.database_pool_timeout_seconds,
+        )
+    )
     session_factory = create_session_factory(db_engine)
+    redis_client = create_redis_client(resolved_settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -205,6 +217,10 @@ def create_app(
             resolved_settings.app_name,
             extra={"event": "app.shutdown"},
         )
+        try:
+            redis_client.close()
+        except Exception:
+            logger.debug("Redis close failed during app shutdown")
         if owns_engine:
             db_engine.dispose()
 
@@ -216,12 +232,14 @@ def create_app(
     )
     application.state.engine = db_engine
     application.state.session_factory = session_factory
+    application.state.redis_client = redis_client
     application.dependency_overrides[get_settings] = lambda: resolved_settings
     application.add_middleware(CorrelationIdMiddleware)
     _register_exception_handlers(application)
     application.include_router(health_router)
     application.include_router(calls_router)
     application.include_router(audit_jobs_router)
+    application.include_router(evaluation_jobs_router)
     application.include_router(evaluations_router)
     application.include_router(policies_router)
     return application

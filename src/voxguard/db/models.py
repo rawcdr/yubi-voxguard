@@ -59,6 +59,10 @@ class CallORM(Base):
         back_populates="call",
         cascade="all, delete-orphan",
     )
+    evaluation_jobs: Mapped[list["EvaluationJobORM"]] = relationship(
+        back_populates="call",
+        cascade="all, delete-orphan",
+    )
     violations: Mapped[list["ViolationORM"]] = relationship(
         back_populates="call",
         cascade="all, delete-orphan",
@@ -314,3 +318,73 @@ class TranscriptionRecordORM(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
     call: Mapped[CallORM] = relationship(back_populates="transcription_record")
+
+
+class EvaluationJobORM(Base):
+    """Relational table storing authoritative async evaluation job state and leases."""
+
+    __tablename__ = "evaluation_jobs"
+    __table_args__ = (
+        UniqueConstraint("call_id", "idempotency_key", name="uq_eval_jobs_call_idempotency"),
+        CheckConstraint("attempt_count >= 0", name="eval_job_attempt_non_negative"),
+        CheckConstraint("max_attempts >= 1", name="eval_job_max_attempts_positive"),
+        Index("ix_eval_jobs_call_id", "call_id"),
+        Index("ix_eval_jobs_status", "status"),
+        Index("ix_eval_jobs_status_next_retry", "status", "next_retry_at"),
+        Index("ix_eval_jobs_status_lease", "status", "lease_expires_at"),
+        Index("ix_eval_jobs_created_at", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    call_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("calls.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    evaluation_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="combined")
+    policy_ids: Mapped[list[str] | None] = mapped_column(JSON(), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    evaluation_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("evaluation_results.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    error_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    correlation_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    worker_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    next_retry_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    call: Mapped[CallORM] = relationship(back_populates="evaluation_jobs")
+
+
+class OutboxEventORM(Base):
+    """Transactional outbox table guaranteeing durable broker dispatch without dual writes."""
+
+    __tablename__ = "outbox_events"
+    __table_args__ = (
+        CheckConstraint("attempt_count >= 0", name="outbox_attempt_non_negative"),
+        Index("ix_outbox_status_available", "status", "available_at"),
+        Index("ix_outbox_aggregate", "aggregate_type", "aggregate_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    aggregate_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    aggregate_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON(), nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    available_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
