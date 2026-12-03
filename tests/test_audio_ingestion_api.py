@@ -57,6 +57,9 @@ class _StubTranscriptionProvider:
         self.calls += 1
         if self._error is not None:
             raise self._error
+        dur = inspection.duration_seconds
+        mid = round(dur * 0.55, 3)
+        gap = round(min(dur, mid + 0.1), 3)
         return TranscriptionResult(
             call_id=call_id,
             text="  Hello there.   My account number is ending 1234. ",
@@ -64,7 +67,7 @@ class _StubTranscriptionProvider:
                 TranscriptSegment(
                     sequence_number=1,
                     start_seconds=0.0,
-                    end_seconds=1.1,
+                    end_seconds=mid,
                     text="  Hello there. ",
                     speaker=SpeakerRole.UNKNOWN,
                     speaker_label=None,
@@ -72,8 +75,8 @@ class _StubTranscriptionProvider:
                 ),
                 TranscriptSegment(
                     sequence_number=2,
-                    start_seconds=1.2,
-                    end_seconds=2.0,
+                    start_seconds=gap,
+                    end_seconds=dur,
                     text="  My account number is ending 1234. ",
                     speaker=SpeakerRole.UNKNOWN,
                     speaker_label="SPEAKER_00",
@@ -84,7 +87,7 @@ class _StubTranscriptionProvider:
                 provider="groq",
                 model="whisper-large-v3-turbo",
                 language=language or "en",
-                duration_seconds=inspection.duration_seconds,
+                duration_seconds=dur,
                 source_format=inspection.format.value,
                 sample_rate_hz=inspection.sample_rate_hz,
                 channels=inspection.channels,

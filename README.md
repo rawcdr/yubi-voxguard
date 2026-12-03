@@ -86,6 +86,101 @@ curl -X POST "http://127.0.0.1:8000/api/v1/calls/<call_id>/audio" \
   -F "language=en"
 ```
 
+Sample `201 Created` response (note `turn_count == segment_count == len(segments) == len(turns)`):
+
+```json
+{
+  "call": {
+    "id": "67290c76-b5f1-4d13-aa74-f98a05110475",
+    "external_call_id": "audio-call-2026-0001",
+    "status": "ingested",
+    "started_at": "2026-12-03T12:00:00Z",
+    "ended_at": null,
+    "metadata": { "channel": "sip" },
+    "turn_count": 2,
+    "created_at": "2026-12-03T12:00:00Z",
+    "updated_at": "2026-12-03T12:00:02Z"
+  },
+  "audit_job": {
+    "id": "1f6ffb51-11fb-46b1-8e0f-96a0b00da1d5",
+    "call_id": "67290c76-b5f1-4d13-aa74-f98a05110475",
+    "status": "pending",
+    "created_at": "2026-12-03T12:00:00Z",
+    "updated_at": "2026-12-03T12:00:00Z",
+    "error": null
+  },
+  "transcription": {
+    "id": "b1f2c3d4-0000-4000-8000-000000000001",
+    "call_id": "67290c76-b5f1-4d13-aa74-f98a05110475",
+    "text": "Hello there. My account number ends in 1234.",
+    "segments": [
+      {
+        "sequence_number": 1,
+        "start_seconds": 0.0,
+        "end_seconds": 1.1,
+        "text": "Hello there.",
+        "speaker": "unknown",
+        "speaker_label": null,
+        "confidence": null
+      },
+      {
+        "sequence_number": 2,
+        "start_seconds": 1.2,
+        "end_seconds": 2.4,
+        "text": "My account number ends in 1234.",
+        "speaker": "unknown",
+        "speaker_label": null,
+        "confidence": null
+      }
+    ],
+    "metadata": {
+      "provider": "groq",
+      "model": "whisper-large-v3-turbo",
+      "language": "en",
+      "duration_seconds": 2.4,
+      "source_format": "wav",
+      "sample_rate_hz": 16000,
+      "channels": 1,
+      "diarized": false,
+      "segment_count": 2
+    },
+    "audio_sha256": "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a",
+    "created_at": "2026-12-03T12:00:02Z"
+  },
+  "turns": [
+    {
+      "id": "a9b8c7d6-0000-4000-8000-000000000002",
+      "call_id": "67290c76-b5f1-4d13-aa74-f98a05110475",
+      "sequence_number": 1,
+      "speaker": "unknown",
+      "content": "Hello there.",
+      "timestamp": "2026-12-03T12:00:00Z",
+      "start_seconds": 0.0,
+      "end_seconds": 1.1,
+      "speaker_label": null,
+      "confidence": null
+    },
+    {
+      "id": "a9b8c7d6-0000-4000-8000-000000000003",
+      "call_id": "67290c76-b5f1-4d13-aa74-f98a05110475",
+      "sequence_number": 2,
+      "speaker": "unknown",
+      "content": "My account number ends in 1234.",
+      "timestamp": "2026-12-03T12:00:01.200000Z",
+      "start_seconds": 1.2,
+      "end_seconds": 2.4,
+      "speaker_label": null,
+      "confidence": null
+    }
+  ],
+  "idempotent_replay": false
+}
+```
+
+**Relative vs. Absolute Timestamps:**
+- `start_seconds` and `end_seconds` on `segments` and `turns` are **relative offsets in seconds** from `0.0` at the beginning of the audio file (validated against recording duration).
+- `turns[*].timestamp` is an **absolute UTC timestamp** derived as `call.started_at + timedelta(seconds=segment.start_seconds)`.
+
 ### Supported Audio Formats
 
 - **WAV (`.wav`)**: Validated natively via `wave` + `RIFF...WAVE` magic bytes (works even without `ffmpeg` on PATH); normalized to 16 kHz mono PCM WAV when `ffmpeg` is available.

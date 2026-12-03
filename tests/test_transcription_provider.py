@@ -280,3 +280,33 @@ def test_groq_provider_rejects_exhausted_rate_limit_and_malformed_response(
             audio_sha256="abc",
             inspection=_sample_inspection(),
         )
+
+
+def test_groq_provider_rejects_segment_exceeding_recording_duration(tmp_path: Path) -> None:
+    """Segments ending beyond recording duration (+tolerance) fail as malformed_response."""
+    audio_path = _dummy_audio_file(tmp_path)
+
+    class _ExceedingDurationResponse:
+        def create(self, **_kwargs: Any) -> Any:
+            return SimpleNamespace(
+                text="Segment exceeds audio duration.",
+                duration=3.0,
+                segments=[{"start": 0.0, "end": 5.5, "text": "Segment exceeds audio duration."}],
+            )
+
+    provider = GroqTranscriptionProvider(
+        api_key="gsk_test_1234567890",
+        model="whisper-large-v3-turbo",
+        client_factory=lambda _k, _t: SimpleNamespace(
+            audio=SimpleNamespace(transcriptions=_ExceedingDurationResponse())
+        ),
+    )
+    with pytest.raises(TranscriptionProviderError) as exc_info:
+        provider.transcribe(
+            audio_path,
+            call_id=uuid4(),
+            audio_sha256="abc",
+            inspection=_sample_inspection(),
+        )
+    assert exc_info.value.error_code == "malformed_response"
+    assert exc_info.value.status_code == 502

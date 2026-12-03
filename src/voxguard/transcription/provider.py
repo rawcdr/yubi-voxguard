@@ -280,6 +280,16 @@ class GroqTranscriptionProvider:
                         error_code="malformed_response",
                         status_code=502,
                     )
+                if duration_seconds is not None and end_f > duration_seconds + 0.25:
+                    raise TranscriptionProviderError(
+                        "Groq STT segment end time exceeds recording duration",
+                        error_code="malformed_response",
+                        status_code=502,
+                        details={
+                            "end_seconds": end_f,
+                            "duration_seconds": duration_seconds,
+                        },
+                    )
 
                 if not seg_text.strip():
                     prev_start = start_f

@@ -121,6 +121,11 @@ class TranscriptionResult:
 
         prev_seq: int | None = None
         prev_start: float | None = None
+        max_allowed_end = (
+            self.metadata.duration_seconds + 0.25
+            if self.metadata.duration_seconds is not None
+            else None
+        )
         for idx, segment in enumerate(self.segments):
             if idx == 0:
                 if segment.sequence_number not in (0, 1):
@@ -140,6 +145,15 @@ class TranscriptionResult:
                         "sequence_number": segment.sequence_number,
                         "previous_start": prev_start,
                         "start_seconds": segment.start_seconds,
+                    },
+                )
+            if max_allowed_end is not None and segment.end_seconds > max_allowed_end:
+                raise DomainValidationError(
+                    "Segment end_seconds exceeds recording duration",
+                    details={
+                        "sequence_number": segment.sequence_number,
+                        "end_seconds": segment.end_seconds,
+                        "duration_seconds": self.metadata.duration_seconds,
                     },
                 )
             prev_seq = segment.sequence_number
