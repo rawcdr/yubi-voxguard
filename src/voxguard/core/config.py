@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     evaluation_job_stale_running_seconds: int = Field(default=180, ge=10, le=86400)
     outbox_batch_size: int = Field(default=50, ge=1, le=500)
     outbox_poll_interval_seconds: float = Field(default=1.0, gt=0.1, le=60.0)
+    outbox_max_attempts: int = Field(default=10, ge=1, le=100)
     worker_heartbeat_ttl_seconds: int = Field(default=30, ge=5, le=600)
     sync_semantic_failure_streak_limit: int = Field(default=5, ge=1, le=50)
 

@@ -1,0 +1,11 @@
+# LOCAL DEVELOPMENT ONLY — binds PostgreSQL and Redis on loopback (127.0.0.1)
+# for host-side debugging and integration test suites.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"

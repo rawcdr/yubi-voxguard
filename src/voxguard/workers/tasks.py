@@ -6,7 +6,12 @@ import socket
 from typing import Any
 from uuid import UUID
 
-from celery.signals import worker_ready, worker_shutdown
+from celery.signals import (
+    worker_process_init,
+    worker_process_shutdown,
+    worker_ready,
+    worker_shutdown,
+)
 from redis import Redis
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -64,6 +69,16 @@ def _ensure_worker_resources(
     return resolved, _WORKER_SESSION_FACTORY, _WORKER_REDIS
 
 
+def _reset_inherited_worker_resources() -> None:
+    """Discard inherited DB pools and Redis handles cleanly after os.fork()."""
+    global _WORKER_ENGINE, _WORKER_SESSION_FACTORY, _WORKER_REDIS
+    if _WORKER_ENGINE is not None:
+        _WORKER_ENGINE.dispose(close=False)
+        _WORKER_ENGINE = None
+    _WORKER_SESSION_FACTORY = None
+    _WORKER_REDIS = None
+
+
 def _shutdown_worker_resources() -> None:
     global _WORKER_ENGINE, _WORKER_SESSION_FACTORY, _WORKER_REDIS
     if _WORKER_REDIS is not None:
@@ -78,17 +93,45 @@ def _shutdown_worker_resources() -> None:
     _WORKER_SESSION_FACTORY = None
 
 
+@worker_process_init.connect
+def _on_worker_process_init(**_kwargs: Any) -> None:
+    """Ensure every Celery prefork child creates isolated DB and Redis pools."""
+    _reset_inherited_worker_resources()
+    _ensure_worker_resources()
+    logger.info(
+        "Celery child process initialized",
+        extra={"event": "worker.process_init", "worker_id": _get_worker_id()},
+    )
+
+
+@worker_process_shutdown.connect
+def _on_worker_process_shutdown(**_kwargs: Any) -> None:
+    """Close child-process DB and Redis connections on clean worker exit."""
+    logger.info(
+        "Celery child process shutting down",
+        extra={"event": "worker.process_shutdown", "worker_id": _get_worker_id()},
+    )
+    _shutdown_worker_resources()
+
+
 @worker_ready.connect
 def _on_worker_ready(**_kwargs: Any) -> None:
-    resolved, _session_factory, redis_client = _ensure_worker_resources()
+    resolved = get_settings()
     worker_id = _get_worker_id()
-    record_worker_heartbeat(
-        redis_client,
-        worker_id=worker_id,
-        ttl_seconds=resolved.worker_heartbeat_ttl_seconds,
-        queue_name=resolved.evaluation_queue_name,
-        concurrency=resolved.celery_worker_concurrency,
-    )
+    ephemeral_redis = create_redis_client(resolved)
+    try:
+        record_worker_heartbeat(
+            ephemeral_redis,
+            worker_id=worker_id,
+            ttl_seconds=resolved.worker_heartbeat_ttl_seconds,
+            queue_name=resolved.evaluation_queue_name,
+            concurrency=resolved.celery_worker_concurrency,
+        )
+    finally:
+        try:
+            ephemeral_redis.close()
+        except Exception:
+            logger.debug("Failed to close ephemeral ready heartbeat client")
     logger.info(
         "Celery worker ready",
         extra={
@@ -179,6 +222,7 @@ def dispatch_outbox_and_recover() -> dict[str, int]:
             job_repository=EvaluationJobRepository(session),
             publisher=publisher,
             retry_base_seconds=resolved.evaluation_job_retry_base_seconds,
+            max_outbox_attempts=resolved.outbox_max_attempts,
         )
         return dispatcher.recover_and_dispatch(limit=resolved.outbox_batch_size)
     finally:

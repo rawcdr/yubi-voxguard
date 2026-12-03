@@ -82,10 +82,12 @@ class OutboxDispatcherService:
         job_repository: EvaluationJobRepository,
         publisher: JobPublisher,
         retry_base_seconds: float = 2.0,
+        max_outbox_attempts: int = 10,
     ) -> None:
         self._job_repo = job_repository
         self._publisher = publisher
         self._retry_base_seconds = retry_base_seconds
+        self._max_outbox_attempts = max_outbox_attempts
 
     def try_publish_event(self, event: OutboxEvent) -> bool:
         """Best-effort publication of a single OutboxEvent; keeps pending on broker failure."""
@@ -111,21 +113,33 @@ class OutboxDispatcherService:
         except Exception as exc:
             now = utc_now()
             delay = min(60.0, self._retry_base_seconds * (2**event.attempt_count))
-            self._job_repo.mark_outbox_retry(
+            outbox_status = self._job_repo.mark_outbox_retry(
                 event_id=event.id,
                 last_error=f"{type(exc).__name__}: broker publish failed",
                 next_available_at=now + timedelta(seconds=delay),
                 updated_at=now,
+                max_outbox_attempts=self._max_outbox_attempts,
             )
-            logger.warning(
-                "Outbox event publish deferred due to broker error",
-                extra={
-                    "event": "outbox.publish_failed",
-                    "outbox_event_id": str(event.id),
-                    "job_id": str(job_id),
-                    "error_type": type(exc).__name__,
-                },
-            )
+            if outbox_status == OutboxEventStatus.FAILED:
+                logger.error(
+                    "Outbox dispatch exhausted; job transitioned to failed for safe replay",
+                    extra={
+                        "event": "outbox.exhausted",
+                        "outbox_event_id": str(event.id),
+                        "job_id": str(job_id),
+                        "error_type": type(exc).__name__,
+                    },
+                )
+            else:
+                logger.warning(
+                    "Outbox event publish deferred due to broker error",
+                    extra={
+                        "event": "outbox.publish_failed",
+                        "outbox_event_id": str(event.id),
+                        "job_id": str(job_id),
+                        "error_type": type(exc).__name__,
+                    },
+                )
             return False
 
         self._job_repo.mark_outbox_published(event_id=event.id, published_at=utc_now())

@@ -249,14 +249,14 @@ class EvaluationJobRepository:
         last_error: str,
         next_available_at: datetime,
         updated_at: datetime,
-        max_outbox_attempts: int = 25,
-    ) -> None:
-        """Record transient dispatch failure and schedule outbox event for future retry."""
+        max_outbox_attempts: int = 10,
+    ) -> OutboxEventStatus:
+        """Record transient dispatch failure or transition job to FAILED when outbox exhausts."""
         row = self._session.execute(
             select(OutboxEventORM).where(OutboxEventORM.id == event_id)
         ).scalar_one_or_none()
         if row is None or row.status != OutboxEventStatus.PENDING.value:
-            return
+            return OutboxEventStatus(row.status) if row is not None else OutboxEventStatus.FAILED
 
         next_attempt = row.attempt_count + 1
         row.attempt_count = next_attempt
@@ -264,6 +264,28 @@ class EvaluationJobRepository:
         row.updated_at = updated_at
         if next_attempt >= max_outbox_attempts:
             row.status = OutboxEventStatus.FAILED.value
+            job_stmt = (
+                update(EvaluationJobORM)
+                .where(
+                    EvaluationJobORM.id == row.aggregate_id,
+                    EvaluationJobORM.status.in_(
+                        [
+                            EvaluationJobStatus.QUEUED.value,
+                            EvaluationJobStatus.DISPATCHED.value,
+                            EvaluationJobStatus.RETRYING.value,
+                        ]
+                    ),
+                )
+                .values(
+                    status=EvaluationJobStatus.FAILED.value,
+                    error_category="outbox_exhausted",
+                    error_message="Broker dispatch retries exhausted before worker execution",
+                    next_retry_at=None,
+                    completed_at=updated_at,
+                    updated_at=updated_at,
+                )
+            )
+            self._session.execute(job_stmt)
         else:
             row.available_at = next_available_at
 
@@ -275,6 +297,7 @@ class EvaluationJobRepository:
                 "Failed to update outbox retry metadata",
                 details={"event_id": str(event_id), "error_type": type(exc).__name__},
             ) from exc
+        return OutboxEventStatus(row.status)
 
     def claim_job_for_execution(
         self,

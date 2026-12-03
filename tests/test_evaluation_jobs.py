@@ -768,3 +768,184 @@ def test_phase4_review_fixes_rule_pack_hash_absent_offsets_and_failure_streak(
         assert r1.semantic_error_category == "timeout"
         assert r2.semantic_error_category == "timeout"
         assert r3.semantic_error_category == "semantic_retry_budget_exceeded"
+
+
+def test_outbox_exhaustion_transitions_job_to_failed_and_allows_safe_requeue(
+    client: TestClient,
+    test_app: FastAPI,
+    db_engine: Engine,
+) -> None:
+    """When outbox hits max attempts, job moves to failed('outbox_exhausted') and can retry."""
+    from voxguard.db.models import OutboxEventORM
+
+    call_id, _ = _ingest_call(
+        client,
+        "async-outbox-exhaust-001",
+        [
+            {
+                "sequence_number": 1,
+                "speaker": "agent",
+                "content": "Safe message.",
+                "timestamp": "2026-12-03T10:00:01Z",
+            }
+        ],
+    )
+    failing_pub = _FakeJobPublisher(should_fail=True)
+    test_app.dependency_overrides[get_job_publisher] = lambda: failing_pub
+    try:
+        resp = client.post(
+            f"/api/v1/calls/{call_id}/evaluation-jobs",
+            json={"mode": "deterministic_only"},
+        )
+    finally:
+        test_app.dependency_overrides.pop(get_job_publisher, None)
+    assert resp.status_code == 202
+    job_id = UUID(resp.json()["id"])
+
+    session_factory = create_session_factory(db_engine)
+    with session_factory() as session:
+        job_repo = EvaluationJobRepository(session)
+        # First attempt happened in API (attempt_count=1). Make due and exhaust at max=2.
+        session.execute(
+            update(OutboxEventORM).values(available_at=datetime(2020, 1, 1, tzinfo=UTC))
+        )
+        session.commit()
+
+        dispatcher = OutboxDispatcherService(
+            job_repository=job_repo,
+            publisher=failing_pub,
+            retry_base_seconds=0.0,
+            max_outbox_attempts=2,
+        )
+        published, deferred = dispatcher.dispatch_pending_batch(limit=10)
+        assert published == 0
+        assert deferred == 1
+
+        job_after = job_repo.get_job_by_id(job_id)
+        events = job_repo.list_outbox_events_for_job(job_id)
+        assert job_after is not None
+        assert job_after.status == EvaluationJobStatus.FAILED
+        assert job_after.error_category == "outbox_exhausted"
+        assert events[0].status == OutboxEventStatus.FAILED
+
+    # Safe manual retry creates a new pending outbox event and dispatches cleanly once Redis heals
+    healthy_pub = _FakeJobPublisher(should_fail=False)
+    test_app.dependency_overrides[get_job_publisher] = lambda: healthy_pub
+    try:
+        retry_resp = client.post(f"/api/v1/evaluation-jobs/{job_id}/retry")
+    finally:
+        test_app.dependency_overrides.pop(get_job_publisher, None)
+    assert retry_resp.status_code == 202
+    assert retry_resp.json()["status"] == "dispatched"
+
+
+def test_celery_prefork_process_init_resets_inherited_resources_and_shutdown_cleans_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prefork child init disposes inherited parent pools and shutdown closes child handles."""
+    from voxguard.workers import tasks as worker_tasks
+
+    events: list[str] = []
+
+    class _DummyEngine:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def dispose(self, close: bool = True) -> None:
+            events.append(f"engine_dispose:{self.tag}:close={close}")
+
+    class _DummyRedis:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def close(self) -> None:
+            events.append(f"redis_close:{self.tag}")
+
+    parent_engine = _DummyEngine("parent")
+    parent_redis = _DummyRedis("parent")
+    monkeypatch.setattr(worker_tasks, "_WORKER_ENGINE", parent_engine)
+    monkeypatch.setattr(worker_tasks, "_WORKER_SESSION_FACTORY", object())
+    monkeypatch.setattr(worker_tasks, "_WORKER_REDIS", parent_redis)
+
+    monkeypatch.setattr(
+        worker_tasks,
+        "create_db_engine",
+        lambda *_a, **_kw: _DummyEngine("child"),
+    )
+    monkeypatch.setattr(worker_tasks, "create_session_factory", lambda _e: object())
+    monkeypatch.setattr(worker_tasks, "create_redis_client", lambda _s: _DummyRedis("child"))
+
+    worker_tasks._on_worker_process_init()
+    assert "engine_dispose:parent:close=False" in events
+    assert "redis_close:parent" not in events  # parent socket untouched across fork
+    assert isinstance(worker_tasks._WORKER_ENGINE, _DummyEngine)
+    assert worker_tasks._WORKER_ENGINE.tag == "child"
+
+    worker_tasks._on_worker_process_shutdown()
+    assert "redis_close:child" in events
+    assert "engine_dispose:child:close=True" in events
+    assert worker_tasks._WORKER_ENGINE is None
+    assert worker_tasks._WORKER_REDIS is None
+
+
+def test_benchmark_async_accounting_excludes_cancelled_and_failed_from_completion_throughput() -> (
+    None
+):
+    """Benchmark accounting separates completed/failed/cancelled/timed_out accurately."""
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "benchmark_async", Path("scripts/benchmark_async.py")
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    now = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
+    t1 = (now + timedelta(milliseconds=100)).isoformat()
+    t2 = (now + timedelta(milliseconds=300)).isoformat()
+    report = mod.summarize_benchmark_results(
+        submissions=[
+            {"job_id": "j1", "submit_ms": 10.0},
+            {"job_id": "j2", "submit_ms": 12.0},
+            {"job_id": "j3", "submit_ms": 14.0},
+            {"job_id": "j4", "submit_ms": 16.0},
+            {"job_id": "j5", "submit_ms": 18.0},
+        ],
+        finished_jobs={
+            "j1": {
+                "status": "completed",
+                "attempt_count": 1,
+                "created_at": now.isoformat(),
+                "started_at": t1,
+                "completed_at": t2,
+            },
+            "j2": {
+                "status": "completed",
+                "attempt_count": 2,
+                "created_at": now.isoformat(),
+                "started_at": t1,
+                "completed_at": t2,
+            },
+            "j3": {"status": "failed", "attempt_count": 3, "created_at": now.isoformat()},
+            "j4": {"status": "cancelled", "attempt_count": 1, "created_at": now.isoformat()},
+        },
+        timed_out_count=1,
+        submit_wall_s=1.0,
+        total_wall_s=2.0,
+        api_url="http://127.0.0.1:8000",
+        mode="deterministic_only",
+        ready_info={"workers_active": 2},
+        ops_snapshot={},
+    )
+    wl = report["workload"]
+    assert wl["completed"] == 2
+    assert wl["failed"] == 1
+    assert wl["cancelled"] == 1
+    assert wl["timed_out"] == 1
+    assert wl["degraded_total"] == 3
+    assert wl["failure_rate"] == 0.2
+    assert wl["degradation_rate"] == 0.6
+    # Strictly completed jobs (2) / total_wall_s (2.0) == 1.0 jobs/sec (NOT 4/2 == 2.0)
+    assert report["throughput"]["end_to_end_completion_jobs_per_sec"] == 1.0

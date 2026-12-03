@@ -69,6 +69,121 @@ def _ingest_and_submit(
         return {"job_id": job_resp.json()["id"], "submit_ms": submit_ms}
 
 
+def summarize_benchmark_results(
+    *,
+    submissions: list[dict[str, Any]],
+    finished_jobs: dict[str, dict[str, Any]],
+    timed_out_count: int,
+    submit_wall_s: float,
+    total_wall_s: float,
+    api_url: str,
+    mode: str,
+    ready_info: dict[str, Any],
+    ops_snapshot: dict[str, Any],
+) -> dict[str, Any]:
+    """Compute honest job completion, degradation, timeout, and latency accounting."""
+    total_calls = len(submissions)
+    submit_latencies = sorted(float(s["submit_ms"]) for s in submissions)
+
+    queue_wait_ms: list[float] = []
+    e2e_ms: list[float] = []
+    exec_ms: list[float] = []
+    completed_count = 0
+    failed_count = 0
+    cancelled_count = 0
+    retry_attempts = 0
+
+    for j in finished_jobs.values():
+        status_val = str(j["status"])
+        if status_val == "completed":
+            completed_count += 1
+        elif status_val == "failed":
+            failed_count += 1
+        elif status_val == "cancelled":
+            cancelled_count += 1
+
+        retry_attempts += max(0, int(j.get("attempt_count", 1)) - 1)
+        if status_val == "completed":
+            created = datetime.fromisoformat(j["created_at"])
+            if j.get("started_at"):
+                started = datetime.fromisoformat(j["started_at"])
+                queue_wait_ms.append(max(0.0, (started - created).total_seconds() * 1000.0))
+            if j.get("completed_at"):
+                completed = datetime.fromisoformat(j["completed_at"])
+                e2e_ms.append(max(0.0, (completed - created).total_seconds() * 1000.0))
+                if j.get("started_at"):
+                    started = datetime.fromisoformat(j["started_at"])
+                    exec_ms.append(max(0.0, (completed - started).total_seconds() * 1000.0))
+
+    queue_wait_ms.sort()
+    e2e_ms.sort()
+    exec_ms.sort()
+
+    degraded_count = failed_count + cancelled_count + timed_out_count
+    worker_throughput = round(completed_count / total_wall_s, 2) if total_wall_s > 0 else 0.0
+    submit_throughput = round(total_calls / submit_wall_s, 2) if submit_wall_s > 0 else 0.0
+
+    # Explicit 100,000 calls/day math:
+    avg_calls_per_sec_100k = round(100_000 / 86_400, 3)
+    peak_5x_calls_per_sec = round(avg_calls_per_sec_100k * 5.0, 2)
+
+    return {
+        "environment": {
+            "python": sys.version.split()[0],
+            "platform": platform.platform(),
+            "cpu_count": os.cpu_count(),
+            "api_url": api_url,
+            "mode": mode,
+            "workers_active_at_start": ready_info.get("workers_active"),
+        },
+        "workload": {
+            "total_calls_submitted": total_calls,
+            "completed": completed_count,
+            "failed": failed_count,
+            "cancelled": cancelled_count,
+            "timed_out": timed_out_count,
+            "degraded_total": degraded_count,
+            "retry_attempts_observed": retry_attempts,
+            "failure_rate": round(failed_count / total_calls, 4) if total_calls else 0.0,
+            "degradation_rate": round(degraded_count / total_calls, 4) if total_calls else 0.0,
+        },
+        "throughput": {
+            "api_submission_calls_per_sec": submit_throughput,
+            "end_to_end_completion_jobs_per_sec": worker_throughput,
+            "total_wall_seconds": round(total_wall_s, 3),
+        },
+        "latency_ms": {
+            "api_submit_p50": _percentile(submit_latencies, 50),
+            "api_submit_p95": _percentile(submit_latencies, 95),
+            "queue_wait_mean": round(statistics.mean(queue_wait_ms), 3) if queue_wait_ms else 0.0,
+            "queue_wait_p50": _percentile(queue_wait_ms, 50),
+            "queue_wait_p95": _percentile(queue_wait_ms, 95),
+            "worker_exec_p50": _percentile(exec_ms, 50),
+            "worker_exec_p95": _percentile(exec_ms, 95),
+            "end_to_end_mean": round(statistics.mean(e2e_ms), 3) if e2e_ms else 0.0,
+            "end_to_end_p50": _percentile(e2e_ms, 50),
+            "end_to_end_p95": _percentile(e2e_ms, 95),
+            "end_to_end_p99": _percentile(e2e_ms, 99),
+        },
+        "capacity_model_100k_daily": {
+            "target_daily_calls": 100000,
+            "sustained_avg_calls_per_sec": avg_calls_per_sec_100k,
+            "assumed_5x_burst_calls_per_sec": peak_5x_calls_per_sec,
+            "note": (
+                "Measured deterministic worker throughput applies to PostgreSQL + Redis + local "
+                "rule evaluation only. Combined LLM throughput depends on upstream Groq API "
+                "RPM/TPM limits (~2.3s/call mean observed live) and scales linearly with worker "
+                "pool concurrency or selective deterministic-first routing."
+            ),
+        },
+        "ops_status_after": {
+            "workers_active": ops_snapshot.get("workers_active"),
+            "evaluation_jobs_by_status": ops_snapshot.get("evaluation_jobs_by_status"),
+            "outbox_events_by_status": ops_snapshot.get("outbox_events_by_status"),
+        },
+    }
+
+
 def run_async_benchmark(
     *,
     api_url: str,
@@ -118,94 +233,18 @@ def run_async_benchmark(
         ops_snapshot = poller.get("/api/v1/ops/status").json()
 
     total_wall_s = time.perf_counter() - wall_start
-    submit_latencies = sorted(s["submit_ms"] for s in submissions)
-
-    queue_wait_ms: list[float] = []
-    e2e_ms: list[float] = []
-    exec_ms: list[float] = []
-    failed_count = 0
-    retry_attempts = 0
-
-    for j in finished_jobs.values():
-        if j["status"] == "failed":
-            failed_count += 1
-        retry_attempts += max(0, int(j["attempt_count"]) - 1)
-        created = datetime.fromisoformat(j["created_at"])
-        if j.get("started_at"):
-            started = datetime.fromisoformat(j["started_at"])
-            queue_wait_ms.append(max(0.0, (started - created).total_seconds() * 1000.0))
-        if j.get("completed_at"):
-            completed = datetime.fromisoformat(j["completed_at"])
-            e2e_ms.append(max(0.0, (completed - created).total_seconds() * 1000.0))
-            if j.get("started_at"):
-                started = datetime.fromisoformat(j["started_at"])
-                exec_ms.append(max(0.0, (completed - started).total_seconds() * 1000.0))
-
-    queue_wait_ms.sort()
-    e2e_ms.sort()
-    exec_ms.sort()
-
-    completed_count = len(finished_jobs) - failed_count
-    worker_throughput = round(len(finished_jobs) / total_wall_s, 2) if total_wall_s > 0 else 0.0
-    submit_throughput = round(total_calls / submit_wall_s, 2) if submit_wall_s > 0 else 0.0
-
-    # Explicit 100,000 calls/day math:
-    avg_calls_per_sec_100k = round(100_000 / 86_400, 3)
-    peak_5x_calls_per_sec = round(avg_calls_per_sec_100k * 5.0, 2)
-
-    report = {
-        "environment": {
-            "python": sys.version.split()[0],
-            "platform": platform.platform(),
-            "cpu_count": os.cpu_count(),
-            "api_url": api_url,
-            "mode": mode,
-            "workers_active_at_start": ready_info.get("workers_active"),
-        },
-        "workload": {
-            "total_calls_submitted": total_calls,
-            "client_concurrency": client_concurrency,
-            "completed": completed_count,
-            "failed": failed_count,
-            "timed_out": len(pending_ids),
-            "retry_attempts_observed": retry_attempts,
-            "failure_rate": round(failed_count / total_calls, 4) if total_calls else 0.0,
-        },
-        "throughput": {
-            "api_submission_calls_per_sec": submit_throughput,
-            "end_to_end_completion_jobs_per_sec": worker_throughput,
-            "total_wall_seconds": round(total_wall_s, 3),
-        },
-        "latency_ms": {
-            "api_submit_p50": _percentile(submit_latencies, 50),
-            "api_submit_p95": _percentile(submit_latencies, 95),
-            "queue_wait_mean": round(statistics.mean(queue_wait_ms), 3) if queue_wait_ms else 0.0,
-            "queue_wait_p50": _percentile(queue_wait_ms, 50),
-            "queue_wait_p95": _percentile(queue_wait_ms, 95),
-            "worker_exec_p50": _percentile(exec_ms, 50),
-            "worker_exec_p95": _percentile(exec_ms, 95),
-            "end_to_end_mean": round(statistics.mean(e2e_ms), 3) if e2e_ms else 0.0,
-            "end_to_end_p50": _percentile(e2e_ms, 50),
-            "end_to_end_p95": _percentile(e2e_ms, 95),
-            "end_to_end_p99": _percentile(e2e_ms, 99),
-        },
-        "capacity_model_100k_daily": {
-            "target_daily_calls": 100000,
-            "sustained_avg_calls_per_sec": avg_calls_per_sec_100k,
-            "assumed_5x_burst_calls_per_sec": peak_5x_calls_per_sec,
-            "note": (
-                "Measured deterministic worker throughput applies to PostgreSQL + Redis + local "
-                "rule evaluation only. Combined LLM throughput depends on upstream Groq API "
-                "RPM/TPM limits (~2.3s/call mean observed live) and scales linearly with worker "
-                "pool concurrency or selective deterministic-first routing."
-            ),
-        },
-        "ops_status_after": {
-            "workers_active": ops_snapshot.get("workers_active"),
-            "evaluation_jobs_by_status": ops_snapshot.get("evaluation_jobs_by_status"),
-            "outbox_events_by_status": ops_snapshot.get("outbox_events_by_status"),
-        },
-    }
+    report = summarize_benchmark_results(
+        submissions=submissions,
+        finished_jobs=finished_jobs,
+        timed_out_count=len(pending_ids),
+        submit_wall_s=submit_wall_s,
+        total_wall_s=total_wall_s,
+        api_url=api_url,
+        mode=mode,
+        ready_info=ready_info,
+        ops_snapshot=ops_snapshot,
+    )
+    report["workload"]["client_concurrency"] = client_concurrency
     print(json.dumps(report, indent=2))
     return report
 

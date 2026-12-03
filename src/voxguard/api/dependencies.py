@@ -193,6 +193,7 @@ def get_outbox_dispatcher(
         job_repository=job_repo,
         publisher=publisher,
         retry_base_seconds=settings.evaluation_job_retry_base_seconds,
+        max_outbox_attempts=settings.outbox_max_attempts,
     )
 
 
