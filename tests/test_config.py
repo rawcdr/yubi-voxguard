@@ -22,6 +22,12 @@ def test_configuration_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         "AUDIO_MAX_DURATION_SECONDS",
         "AUDIO_TEMP_DIRECTORY",
         "TRANSCRIPTION_TIMEOUT_SECONDS",
+        "LLM_EVALUATION_TIMEOUT_SECONDS",
+        "LLM_EVALUATION_MAX_RETRIES",
+        "LLM_EVALUATION_TEMPERATURE",
+        "LLM_EVALUATION_MAX_TOKENS",
+        "LLM_EVALUATION_MAX_TRANSCRIPT_CHARS",
+        "LLM_PROMPT_VERSION",
         "DATABASE_URL",
         "REDIS_URL",
         "LOG_LEVEL",
@@ -41,6 +47,12 @@ def test_configuration_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.audio_max_duration_seconds == 1800
     assert settings.audio_temp_directory is None
     assert settings.transcription_timeout_seconds == 60.0
+    assert settings.llm_evaluation_timeout_seconds == 30.0
+    assert settings.llm_evaluation_max_retries == 2
+    assert settings.llm_evaluation_temperature == 0.0
+    assert settings.llm_evaluation_max_tokens == 1200
+    assert settings.llm_evaluation_max_transcript_chars == 24000
+    assert settings.llm_prompt_version == "semantic-judge-v1.0"
     assert settings.database_url == "sqlite:///./voxguard.db"
     assert settings.redis_url == "redis://localhost:6379/0"
     assert settings.log_level == "INFO"

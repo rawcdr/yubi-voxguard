@@ -28,6 +28,13 @@ class Settings(BaseSettings):
     groq_llm_model: str = Field(default="openai/gpt-oss-120b", min_length=1)
     groq_stt_model: str = Field(default="whisper-large-v3-turbo", min_length=1)
 
+    llm_evaluation_timeout_seconds: float = Field(default=30.0, gt=0.0, le=300.0)
+    llm_evaluation_max_retries: int = Field(default=2, ge=0, le=5)
+    llm_evaluation_temperature: float = Field(default=0.0, ge=0.0, le=1.0)
+    llm_evaluation_max_tokens: int = Field(default=1200, ge=128, le=8192)
+    llm_evaluation_max_transcript_chars: int = Field(default=24000, ge=500, le=200000)
+    llm_prompt_version: str = Field(default="semantic-judge-v1.0", min_length=1)
+
     audio_max_file_size_mb: int = Field(default=25, ge=1, le=500)
     audio_max_duration_seconds: int = Field(default=1800, ge=1, le=14400)
     audio_temp_directory: str | None = Field(default=None)
@@ -66,6 +73,7 @@ class Settings(BaseSettings):
         "app_name",
         "groq_llm_model",
         "groq_stt_model",
+        "llm_prompt_version",
         "database_url",
         "redis_url",
         mode="before",

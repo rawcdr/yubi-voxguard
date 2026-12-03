@@ -7,9 +7,12 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from voxguard.domain.enums import (
+    EvaluationMode,
     EvaluationStatus,
+    FindingSource,
     PolicyCategory,
     RuleType,
+    SemanticEvaluationStatus,
     Severity,
     SpeakerRole,
 )
@@ -106,6 +109,7 @@ class EvaluateCallRequest(BaseModel):
     """Optional request payload for POST /api/v1/calls/{call_id}/evaluate."""
 
     policy_ids: list[UUID] | None = Field(default=None)
+    mode: EvaluationMode = Field(default=EvaluationMode.DETERMINISTIC_ONLY)
 
 
 class ViolationResponse(BaseModel):
@@ -124,6 +128,10 @@ class ViolationResponse(BaseModel):
     char_end: int | None = None
     fingerprint: str
     timestamp: datetime
+    source: FindingSource = FindingSource.DETERMINISTIC
+    reasoning_summary: str | None = None
+    confidence: float | None = None
+    recommended_action: str | None = None
 
     @classmethod
     def from_domain(cls, violation: Violation) -> "ViolationResponse":
@@ -142,6 +150,10 @@ class ViolationResponse(BaseModel):
             char_end=violation.char_end,
             fingerprint=violation.fingerprint,
             timestamp=violation.timestamp.astimezone(UTC),
+            source=violation.source,
+            reasoning_summary=violation.reasoning_summary,
+            confidence=violation.confidence,
+            recommended_action=violation.recommended_action,
         )
 
 
@@ -159,6 +171,15 @@ class EvaluationResultResponse(BaseModel):
     violation_count: int
     error: str | None = None
     created_at: datetime
+    evaluation_mode: EvaluationMode = EvaluationMode.DETERMINISTIC_ONLY
+    deterministic_status: EvaluationStatus = EvaluationStatus.PASSED
+    semantic_status: SemanticEvaluationStatus = SemanticEvaluationStatus.SKIPPED
+    deterministic_violation_count: int = 0
+    semantic_violation_count: int = 0
+    llm_provider: str | None = None
+    llm_model: str | None = None
+    prompt_version: str | None = None
+    semantic_error_category: str | None = None
 
     @classmethod
     def from_domain(cls, evaluation: EvaluationResult) -> "EvaluationResultResponse":
@@ -175,7 +196,34 @@ class EvaluationResultResponse(BaseModel):
             violation_count=evaluation.violation_count,
             error=evaluation.error,
             created_at=evaluation.created_at.astimezone(UTC),
+            evaluation_mode=evaluation.evaluation_mode,
+            deterministic_status=evaluation.deterministic_status,
+            semantic_status=evaluation.semantic_status,
+            deterministic_violation_count=evaluation.deterministic_violation_count,
+            semantic_violation_count=evaluation.semantic_violation_count,
+            llm_provider=evaluation.llm_provider,
+            llm_model=evaluation.llm_model,
+            prompt_version=evaluation.prompt_version,
+            semantic_error_category=evaluation.semantic_error_category,
         )
+
+
+class DeterministicSummaryResponse(BaseModel):
+    """Separate deterministic layer summary within an evaluation response."""
+
+    status: EvaluationStatus
+    violation_count: int
+
+
+class SemanticSummaryResponse(BaseModel):
+    """Separate LLM semantic layer summary within an evaluation response."""
+
+    status: SemanticEvaluationStatus
+    violation_count: int
+    provider: str | None = None
+    model: str | None = None
+    prompt_version: str | None = None
+    error_category: str | None = None
 
 
 class CallEvaluationResponse(BaseModel):
@@ -184,6 +232,8 @@ class CallEvaluationResponse(BaseModel):
     evaluation: EvaluationResultResponse
     violations: list[ViolationResponse]
     idempotent_replay: bool
+    deterministic: DeterministicSummaryResponse
+    semantic: SemanticSummaryResponse
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 

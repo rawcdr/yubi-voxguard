@@ -1,4 +1,4 @@
-"""Versioned REST endpoints for deterministic call safety evaluation and violations."""
+"""Versioned REST endpoints for deterministic and hybrid call safety evaluation."""
 
 from typing import Annotated
 from uuid import UUID
@@ -6,14 +6,16 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, Query, Response, status
 
 from voxguard.api.dependencies import get_evaluation_service
-from voxguard.domain.enums import Severity
+from voxguard.domain.enums import EvaluationMode, Severity
 from voxguard.schemas.common import ErrorResponse
 from voxguard.schemas.policy import (
     CallEvaluationResponse,
+    DeterministicSummaryResponse,
     EvaluateCallRequest,
     EvaluationResultResponse,
     PaginatedEvaluationsResponse,
     PaginatedViolationsResponse,
+    SemanticSummaryResponse,
     ViolationResponse,
 )
 from voxguard.services.evaluation_service import EvaluationService
@@ -38,9 +40,14 @@ def evaluate_call(
     service: Annotated[EvaluationService, Depends(get_evaluation_service)],
     payload: Annotated[EvaluateCallRequest | None, Body()] = None,
 ) -> CallEvaluationResponse:
-    """Run deterministic policy rules against a call idempotently."""
+    """Run deterministic-only or combined deterministic+semantic evaluation idempotently."""
     policy_ids = payload.policy_ids if payload is not None else None
-    evaluation, violations, replayed = service.evaluate_call(call_id, policy_ids=policy_ids)
+    mode = payload.mode if payload is not None else EvaluationMode.DETERMINISTIC_ONLY
+    evaluation, violations, replayed = service.evaluate_call(
+        call_id,
+        policy_ids=policy_ids,
+        mode=mode,
+    )
     if replayed:
         response.status_code = status.HTTP_200_OK
 
@@ -48,9 +55,22 @@ def evaluate_call(
         evaluation=EvaluationResultResponse.from_domain(evaluation),
         violations=[ViolationResponse.from_domain(v) for v in violations],
         idempotent_replay=replayed,
+        deterministic=DeterministicSummaryResponse(
+            status=evaluation.deterministic_status,
+            violation_count=evaluation.deterministic_violation_count,
+        ),
+        semantic=SemanticSummaryResponse(
+            status=evaluation.semantic_status,
+            violation_count=evaluation.semantic_violation_count,
+            provider=evaluation.llm_provider,
+            model=evaluation.llm_model,
+            prompt_version=evaluation.prompt_version,
+            error_category=evaluation.semantic_error_category,
+        ),
         metadata={
             "engine_version": evaluation.engine_version,
             "policy_pack_version": evaluation.policy_pack_version,
+            "evaluation_mode": evaluation.evaluation_mode.value,
         },
     )
 

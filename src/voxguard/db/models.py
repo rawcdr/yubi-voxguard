@@ -193,6 +193,7 @@ class ViolationORM(Base):
         Index("ix_violations_severity", "severity"),
         Index("ix_violations_evaluation_id", "evaluation_id"),
         Index("ix_violations_fingerprint", "fingerprint"),
+        Index("ix_violations_source", "source"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -213,6 +214,7 @@ class ViolationORM(Base):
     )
     policy_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     rule_id: Mapped[str] = mapped_column(String(128), nullable=False, default="unspecified")
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="deterministic")
     turn_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("conversation_turns.id", ondelete="SET NULL"),
@@ -222,6 +224,9 @@ class ViolationORM(Base):
     char_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
     severity: Mapped[str] = mapped_column(String(32), nullable=False)
     evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    reasoning_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    recommended_action: Mapped[str | None] = mapped_column(String(255), nullable=True)
     fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     timestamp: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
@@ -241,6 +246,8 @@ class EvaluationResultORM(Base):
         Index("ix_evaluation_results_call_id", "call_id"),
         Index("ix_evaluation_results_status", "status"),
         Index("ix_evaluation_results_idempotency_key", "idempotency_key"),
+        Index("ix_evaluation_results_evaluation_mode", "evaluation_mode"),
+        Index("ix_evaluation_results_semantic_status", "semantic_status"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -258,6 +265,17 @@ class EvaluationResultORM(Base):
     policy_pack_version: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     evaluated_policy_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     violation_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    evaluation_mode: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="deterministic_only"
+    )
+    deterministic_status: Mapped[str] = mapped_column(String(32), nullable=False, default="passed")
+    semantic_status: Mapped[str] = mapped_column(String(32), nullable=False, default="skipped")
+    deterministic_violation_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    semantic_violation_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    llm_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    llm_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    semantic_error_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)

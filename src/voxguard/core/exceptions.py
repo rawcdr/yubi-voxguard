@@ -58,3 +58,17 @@ class TranscriptionProviderError(VoxGuardError):
         super().__init__(message, details=details)
         self.error_code = error_code
         self.status_code = status_code
+
+
+class SemanticEvaluationError(VoxGuardError):
+    """Raised when LLM semantic evaluation fails or returns invalid structured output."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_category: str = "upstream_error",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, details=details)
+        self.error_category = error_category

@@ -82,7 +82,30 @@ class EvaluationStatus(StrEnum):
     PASSED = "passed"
     FLAGGED = "flagged"
     VIOLATION = "violation"
+    PARTIAL = "partial"
     ERROR = "error"
+
+
+class EvaluationMode(StrEnum):
+    """Requested evaluation execution strategy."""
+
+    DETERMINISTIC_ONLY = "deterministic_only"
+    COMBINED = "combined"
+
+
+class FindingSource(StrEnum):
+    """Originating evaluator for a detected violation."""
+
+    DETERMINISTIC = "deterministic"
+    LLM = "llm"
+
+
+class SemanticEvaluationStatus(StrEnum):
+    """Execution status of the LLM semantic evaluation stage."""
+
+    SKIPPED = "skipped"
+    COMPLETED = "completed"
+    FAILED = "failed"
 
 
 AUDIT_JOB_TRANSITIONS: dict[AuditJobStatus, frozenset[AuditJobStatus]] = {

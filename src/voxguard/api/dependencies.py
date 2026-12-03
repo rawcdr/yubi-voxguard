@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from voxguard.audio import AudioProcessor, FFmpegAudioProcessor
 from voxguard.core.config import Settings, get_settings
+from voxguard.llm import GroqLLMJudgeProvider, LLMJudgeProvider
 from voxguard.repositories.audit_job_repository import AuditJobRepository
 from voxguard.repositories.call_repository import CallRepository
 from voxguard.repositories.evaluation_repository import EvaluationRepository
@@ -109,14 +110,38 @@ def get_audio_transcription_service(
     )
 
 
+def get_llm_judge_provider(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> LLMJudgeProvider:
+    """Provide GroqLLMJudgeProvider configured from application settings."""
+    api_key = (
+        settings.groq_api_key.get_secret_value()
+        if settings.has_groq_api_key and settings.groq_api_key is not None
+        else None
+    )
+    return GroqLLMJudgeProvider(
+        api_key=api_key,
+        model=settings.groq_llm_model,
+        timeout_seconds=settings.llm_evaluation_timeout_seconds,
+        max_retries=settings.llm_evaluation_max_retries,
+        temperature=settings.llm_evaluation_temperature,
+        max_tokens=settings.llm_evaluation_max_tokens,
+        max_transcript_chars=settings.llm_evaluation_max_transcript_chars,
+    )
+
+
 def get_evaluation_service(
+    settings: Annotated[Settings, Depends(get_settings)],
     call_repo: Annotated[CallRepository, Depends(get_call_repository)],
     policy_repo: Annotated[PolicyRepository, Depends(get_policy_repository)],
     evaluation_repo: Annotated[EvaluationRepository, Depends(get_evaluation_repository)],
+    llm_provider: Annotated[LLMJudgeProvider, Depends(get_llm_judge_provider)],
 ) -> EvaluationService:
-    """Provide EvaluationService wired with request repositories."""
+    """Provide EvaluationService wired with repositories and LLM judge provider."""
     return EvaluationService(
         call_repository=call_repo,
         policy_repository=policy_repo,
         evaluation_repository=evaluation_repo,
+        llm_provider=llm_provider,
+        prompt_version=settings.llm_prompt_version,
     )

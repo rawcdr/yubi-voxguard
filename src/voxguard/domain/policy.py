@@ -12,7 +12,7 @@ from voxguard.domain.enums import PolicyCategory, RuleType, Severity, SpeakerRol
 from voxguard.domain.models import ensure_utc, utc_now
 from voxguard.domain.regex_validation import validate_safe_regex
 
-ENGINE_VERSION = "phase3-deterministic-v1"
+ENGINE_VERSION = "phase4-hybrid-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +165,7 @@ def compute_violation_fingerprint(
     char_start: int | None,
     char_end: int | None,
     evidence: str,
+    source: str = "deterministic",
 ) -> str:
     """Compute a deterministic SHA-256 fingerprint for a policy violation finding."""
     payload = {
@@ -172,6 +173,7 @@ def compute_violation_fingerprint(
         "policy_id": str(policy_id),
         "policy_version": policy_version,
         "rule_id": rule_id,
+        "source": source,
         "turn_id": str(turn_id) if turn_id is not None else None,
         "char_start": char_start,
         "char_end": char_end,
