@@ -34,6 +34,9 @@ def test_app(db_engine: Engine) -> FastAPI:
         app_env="test",
         debug=False,
         groq_api_key=None,
+        dashboard_auth_required=False,
+        dashboard_admin_password=None,
+        dashboard_session_secret=None,
         log_level="INFO",
     )
     return create_app(settings=settings, engine=db_engine)
