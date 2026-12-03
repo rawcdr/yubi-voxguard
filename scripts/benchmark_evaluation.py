@@ -126,6 +126,7 @@ def run_adversarial_metrics_and_benchmark(
 
     sorted_lat = sorted(latencies_ms)
     p95 = sorted_lat[int(0.95 * (len(sorted_lat) - 1))]
+    p99 = sorted_lat[int(0.99 * (len(sorted_lat) - 1))]
     print("=== VoxGuard Phase 3 Adversarial Metrics Report ===")
     print(f"Dataset: {report.total_samples} labeled conversations")
     ov = report.overall
@@ -151,7 +152,7 @@ def run_adversarial_metrics_and_benchmark(
     print(f"Evaluated: {throughput_calls} calls in {total_s:.3f}s ({eval_rate:.1f} evals/sec)")
     print(
         f"Latency ms: mean={statistics.mean(sorted_lat):.2f} "
-        f"p50={statistics.median(sorted_lat):.2f} p95={p95:.2f}"
+        f"p50={statistics.median(sorted_lat):.2f} p95={p95:.2f} p99={p99:.2f}"
     )
 
 

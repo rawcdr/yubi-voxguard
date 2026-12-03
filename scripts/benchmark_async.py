@@ -34,9 +34,10 @@ def _ingest_and_submit(
     run_tag: str,
     idx: int,
     mode: str,
+    cookies: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     now_iso = datetime.now(UTC).isoformat()
-    with httpx.Client(base_url=api_url, timeout=30.0) as client:
+    with httpx.Client(base_url=api_url, timeout=30.0, cookies=cookies) as client:
         call_resp = client.post(
             "/api/v1/calls",
             json={
@@ -184,6 +185,29 @@ def summarize_benchmark_results(
     }
 
 
+def _authenticate_session(
+    *,
+    api_url: str,
+    username: str | None,
+    password: str | None,
+) -> dict[str, str]:
+    with httpx.Client(base_url=api_url, timeout=10.0) as client:
+        sess = client.get("/api/v1/dashboard/auth/session")
+        sess.raise_for_status()
+        if not sess.json().get("auth_required"):
+            return {}
+        if not password:
+            raise RuntimeError(
+                "Target API requires authentication; provide --password or DASHBOARD_ADMIN_PASSWORD"
+            )
+        login_resp = client.post(
+            "/api/v1/dashboard/auth/login",
+            json={"username": username or "operator", "password": password},
+        )
+        login_resp.raise_for_status()
+        return dict(login_resp.cookies)
+
+
 def run_async_benchmark(
     *,
     api_url: str,
@@ -191,9 +215,16 @@ def run_async_benchmark(
     client_concurrency: int,
     mode: str,
     timeout_seconds: float,
+    username: str | None = None,
+    password: str | None = None,
 ) -> dict[str, Any]:
     """Drive concurrent async evaluation-jobs and collect dispatch/worker/latency metrics."""
     run_tag = uuid4().hex[:8]
+    auth_cookies = _authenticate_session(
+        api_url=api_url,
+        username=username,
+        password=password,
+    )
     with httpx.Client(base_url=api_url, timeout=10.0) as probe:
         ready_resp = probe.get("/health/ready")
         ready_resp.raise_for_status()
@@ -208,6 +239,7 @@ def run_async_benchmark(
                     run_tag=run_tag,
                     idx=i,
                     mode=mode,
+                    cookies=auth_cookies,
                 ),
                 range(total_calls),
             )
@@ -218,7 +250,7 @@ def run_async_benchmark(
     finished_jobs: dict[str, dict[str, Any]] = {}
     poll_deadline = time.perf_counter() + timeout_seconds
 
-    with httpx.Client(base_url=api_url, timeout=15.0) as poller:
+    with httpx.Client(base_url=api_url, timeout=15.0, cookies=auth_cookies) as poller:
         while pending_ids and time.perf_counter() < poll_deadline:
             for jid in list(pending_ids):
                 r = poller.get(f"/api/v1/evaluation-jobs/{jid}")
@@ -258,6 +290,10 @@ if __name__ == "__main__":
         "--mode", default="deterministic_only", choices=["deterministic_only", "combined"]
     )
     parser.add_argument("--timeout", type=float, default=90.0)
+    parser.add_argument(
+        "--username", default=os.environ.get("DASHBOARD_ADMIN_USERNAME", "operator")
+    )
+    parser.add_argument("--password", default=os.environ.get("DASHBOARD_ADMIN_PASSWORD"))
     args = parser.parse_args()
     run_async_benchmark(
         api_url=args.api_url,
@@ -265,4 +301,6 @@ if __name__ == "__main__":
         client_concurrency=args.concurrency,
         mode=args.mode,
         timeout_seconds=args.timeout,
+        username=args.username,
+        password=args.password,
     )
