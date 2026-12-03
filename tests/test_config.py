@@ -1,0 +1,101 @@
+"""Tests for environment configuration loading, validation, and secret safety."""
+
+import logging
+
+import pytest
+from pydantic import ValidationError
+
+from voxguard.core.config import Settings, get_settings
+from voxguard.core.logging import SensitiveDataFilter
+
+
+def test_configuration_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configuration exposes expected Phase 0 defaults when env vars are unset."""
+    for env_var in (
+        "APP_NAME",
+        "APP_ENV",
+        "DEBUG",
+        "GROQ_API_KEY",
+        "GROQ_LLM_MODEL",
+        "GROQ_STT_MODEL",
+        "DATABASE_URL",
+        "REDIS_URL",
+        "LOG_LEVEL",
+    ):
+        monkeypatch.delenv(env_var, raising=False)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.app_name == "VoxGuard"
+    assert settings.app_env == "development"
+    assert settings.debug is True
+    assert settings.groq_api_key is None
+    assert settings.has_groq_api_key is False
+    assert settings.groq_llm_model == "llama-3.3-70b-versatile"
+    assert settings.groq_stt_model == "whisper-large-v3-turbo"
+    assert settings.database_url == "sqlite:///./voxguard.db"
+    assert settings.redis_url == "redis://localhost:6379/0"
+    assert settings.log_level == "INFO"
+
+
+def test_missing_and_empty_optional_api_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Empty or omitted GROQ_API_KEY is normalized to None without error."""
+    monkeypatch.setenv("GROQ_API_KEY", "   ")
+    settings = Settings(_env_file=None)
+
+    assert settings.groq_api_key is None
+    assert settings.has_groq_api_key is False
+
+
+def test_groq_api_key_is_masked_in_repr_and_logs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configured API keys are masked by SecretStr and redacted in log records."""
+    dummy_token = "gsk_test_secret_token_123456"  # noqa: S105
+    monkeypatch.setenv("GROQ_API_KEY", dummy_token)
+    settings = Settings(_env_file=None)
+
+    assert settings.has_groq_api_key is True
+    assert dummy_token not in repr(settings)
+    assert dummy_token not in str(settings.groq_api_key)
+
+    log_filter = SensitiveDataFilter(secrets=(dummy_token,))
+    record = logging.LogRecord(
+        name="voxguard.test",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="Using key %s",
+        args=(dummy_token,),
+        exc_info=None,
+    )
+    assert log_filter.filter(record) is True
+    assert dummy_token not in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    ("field_name", "invalid_value"),
+    [
+        ("app_env", "invalid-env"),
+        ("log_level", "VERBOSE"),
+        ("debug", "not-a-boolean"),
+        ("app_name", "   "),
+        ("database_url", ""),
+    ],
+)
+def test_invalid_configuration_raises_validation_error(
+    field_name: str,
+    invalid_value: str,
+) -> None:
+    """Invalid settings values fail fast with Pydantic ValidationError."""
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field_name: invalid_value})  # type: ignore[arg-type]
+
+
+def test_get_settings_cache_can_be_cleared(monkeypatch: pytest.MonkeyPatch) -> None:
+    """get_settings caches configuration and reflects updates after cache_clear."""
+    get_settings.cache_clear()
+    monkeypatch.setenv("APP_NAME", "VoxGuard-Test")
+    try:
+        settings = get_settings()
+        assert settings.app_name == "VoxGuard-Test"
+    finally:
+        get_settings.cache_clear()
