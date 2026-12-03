@@ -10,7 +10,10 @@ from voxguard.audio import AudioProcessor, FFmpegAudioProcessor
 from voxguard.core.config import Settings, get_settings
 from voxguard.repositories.audit_job_repository import AuditJobRepository
 from voxguard.repositories.call_repository import CallRepository
+from voxguard.repositories.evaluation_repository import EvaluationRepository
+from voxguard.repositories.policy_repository import PolicyRepository
 from voxguard.services.audio_transcription_service import AudioTranscriptionService
+from voxguard.services.evaluation_service import EvaluationService
 from voxguard.services.ingestion_service import CallIngestionService
 from voxguard.transcription import GroqTranscriptionProvider, TranscriptionProvider
 
@@ -40,6 +43,20 @@ def get_audit_job_repository(
 ) -> AuditJobRepository:
     """Provide AuditJobRepository bound to the current DB session."""
     return AuditJobRepository(session)
+
+
+def get_policy_repository(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> PolicyRepository:
+    """Provide PolicyRepository bound to the current DB session."""
+    return PolicyRepository(session)
+
+
+def get_evaluation_repository(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> EvaluationRepository:
+    """Provide EvaluationRepository bound to the current DB session."""
+    return EvaluationRepository(session)
 
 
 def get_ingestion_service(
@@ -89,4 +106,17 @@ def get_audio_transcription_service(
         audit_job_repository=audit_job_repo,
         audio_processor=audio_processor,
         transcription_provider=transcription_provider,
+    )
+
+
+def get_evaluation_service(
+    call_repo: Annotated[CallRepository, Depends(get_call_repository)],
+    policy_repo: Annotated[PolicyRepository, Depends(get_policy_repository)],
+    evaluation_repo: Annotated[EvaluationRepository, Depends(get_evaluation_repository)],
+) -> EvaluationService:
+    """Provide EvaluationService wired with request repositories."""
+    return EvaluationService(
+        call_repository=call_repo,
+        policy_repository=policy_repo,
+        evaluation_repository=evaluation_repo,
     )

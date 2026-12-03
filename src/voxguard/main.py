@@ -12,7 +12,13 @@ from sqlalchemy import Engine
 
 from voxguard import __version__
 from voxguard.api.middleware import CorrelationIdMiddleware
-from voxguard.api.routes import audit_jobs_router, calls_router, health_router
+from voxguard.api.routes import (
+    audit_jobs_router,
+    calls_router,
+    evaluations_router,
+    health_router,
+    policies_router,
+)
 from voxguard.core.config import Settings, get_settings
 from voxguard.core.exceptions import (
     AudioProcessingError,
@@ -216,6 +222,8 @@ def create_app(
     application.include_router(health_router)
     application.include_router(calls_router)
     application.include_router(audit_jobs_router)
+    application.include_router(evaluations_router)
+    application.include_router(policies_router)
     return application
 
 

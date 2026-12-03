@@ -10,6 +10,7 @@ from voxguard.domain.enums import (
     AuditJobStatus,
     CallStatus,
     EvaluationStatus,
+    PolicyCategory,
     Severity,
     SpeakerRole,
     validate_audit_job_transition,
@@ -226,6 +227,7 @@ class Policy:
     description: str
     severity: Severity
     id: UUID = field(default_factory=uuid4)
+    category: PolicyCategory = PolicyCategory.CONVERSATIONAL_POLICY
     enabled: bool = True
     version: int = 1
     created_at: datetime = field(default_factory=utc_now)
@@ -238,24 +240,45 @@ class Policy:
             raise DomainValidationError("Policy version must be >= 1")
         if not isinstance(self.severity, Severity):
             object.__setattr__(self, "severity", Severity(self.severity))
+        if not isinstance(self.category, PolicyCategory):
+            object.__setattr__(self, "category", PolicyCategory(self.category))
         object.__setattr__(self, "created_at", ensure_utc(self.created_at, "policy.created_at"))
         object.__setattr__(self, "updated_at", ensure_utc(self.updated_at, "policy.updated_at"))
 
 
 @dataclass(frozen=True, slots=True)
 class Violation:
-    """Detected policy breach associated with a specific call and policy."""
+    """Detected policy breach associated with a specific call, policy, and evidence span."""
 
     call_id: UUID
     policy_id: UUID
     severity: Severity
     evidence: str
     id: UUID = field(default_factory=uuid4)
+    evaluation_id: UUID | None = None
+    policy_version: int = 1
+    rule_id: str = "unspecified"
+    turn_id: UUID | None = None
+    char_start: int | None = None
+    char_end: int | None = None
+    fingerprint: str = ""
     timestamp: datetime = field(default_factory=utc_now)
 
     def __post_init__(self) -> None:
-        if not self.evidence.strip():
+        if not self.evidence or not self.evidence.strip():
             raise DomainValidationError("Violation evidence must not be empty")
+        if self.policy_version < 1:
+            raise DomainValidationError("Violation policy_version must be >= 1")
+        if not self.rule_id.strip():
+            raise DomainValidationError("Violation rule_id must not be empty")
+        if (self.char_start is None) != (self.char_end is None):
+            raise DomainValidationError("char_start and char_end must both be set or both None")
+        if (
+            self.char_start is not None
+            and self.char_end is not None
+            and (self.char_start < 0 or self.char_end < self.char_start)
+        ):
+            raise DomainValidationError("Invalid character offsets on Violation")
         if not isinstance(self.severity, Severity):
             object.__setattr__(self, "severity", Severity(self.severity))
         object.__setattr__(self, "timestamp", ensure_utc(self.timestamp, "violation.timestamp"))
@@ -270,6 +293,12 @@ class EvaluationResult:
     score: float
     confidence: float
     id: UUID = field(default_factory=uuid4)
+    engine_version: str = "phase3-deterministic-v1"
+    policy_pack_version: str = ""
+    evaluated_policy_count: int = 0
+    violation_count: int = 0
+    idempotency_key: str = ""
+    error: str | None = None
     created_at: datetime = field(default_factory=utc_now)
 
     def __post_init__(self) -> None:
@@ -279,6 +308,8 @@ class EvaluationResult:
             raise DomainValidationError("EvaluationResult score must be between 0.0 and 1.0")
         if not 0.0 <= self.confidence <= 1.0:
             raise DomainValidationError("EvaluationResult confidence must be between 0.0 and 1.0")
+        if self.evaluated_policy_count < 0 or self.violation_count < 0:
+            raise DomainValidationError("Evaluation counts must be non-negative")
         object.__setattr__(
             self,
             "created_at",

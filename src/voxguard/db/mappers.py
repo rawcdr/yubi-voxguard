@@ -6,10 +6,28 @@ from voxguard.db.models import (
     AuditJobORM,
     CallORM,
     ConversationTurnORM,
+    EvaluationResultORM,
+    PolicyORM,
     TranscriptionRecordORM,
+    ViolationORM,
 )
-from voxguard.domain.enums import AuditJobStatus, CallStatus, SpeakerRole
-from voxguard.domain.models import AuditJob, Call, Conversation, ConversationTurn
+from voxguard.domain.enums import (
+    AuditJobStatus,
+    CallStatus,
+    EvaluationStatus,
+    PolicyCategory,
+    Severity,
+    SpeakerRole,
+)
+from voxguard.domain.models import (
+    AuditJob,
+    Call,
+    Conversation,
+    ConversationTurn,
+    EvaluationResult,
+    Violation,
+)
+from voxguard.domain.policy import PolicyDefinition, RuleConfig
 from voxguard.domain.transcription import (
     TranscriptionMetadata,
     TranscriptionResult,
@@ -112,4 +130,58 @@ def transcription_orm_to_domain(
         metadata=metadata,
         audio_sha256=record.audio_sha256,
         created_at=record.created_at,
+    )
+
+
+def policy_orm_to_domain(row: PolicyORM) -> PolicyDefinition:
+    """Map PolicyORM to validated PolicyDefinition."""
+    rules = tuple(RuleConfig.from_dict(item) for item in row.rule_config)
+    return PolicyDefinition(
+        id=row.id,
+        name=row.name,
+        description=row.description,
+        category=PolicyCategory(row.category),
+        severity=Severity(row.severity),
+        enabled=row.enabled,
+        version=row.version,
+        rules=rules,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def violation_orm_to_domain(row: ViolationORM) -> Violation:
+    """Map ViolationORM to domain Violation."""
+    return Violation(
+        id=row.id,
+        call_id=row.call_id,
+        evaluation_id=row.evaluation_id,
+        policy_id=row.policy_id,
+        policy_version=row.policy_version,
+        rule_id=row.rule_id,
+        turn_id=row.turn_id,
+        char_start=row.char_start,
+        char_end=row.char_end,
+        severity=Severity(row.severity),
+        evidence=row.evidence,
+        fingerprint=row.fingerprint,
+        timestamp=row.timestamp,
+    )
+
+
+def evaluation_orm_to_domain(row: EvaluationResultORM) -> EvaluationResult:
+    """Map EvaluationResultORM to domain EvaluationResult."""
+    return EvaluationResult(
+        id=row.id,
+        call_id=row.call_id,
+        status=EvaluationStatus(row.status),
+        score=row.score,
+        confidence=row.confidence,
+        engine_version=row.engine_version,
+        policy_pack_version=row.policy_pack_version,
+        evaluated_policy_count=row.evaluated_policy_count,
+        violation_count=row.violation_count,
+        idempotency_key=row.idempotency_key,
+        error=row.error,
+        created_at=row.created_at,
     )

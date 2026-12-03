@@ -35,6 +35,27 @@ class AudioFormat(StrEnum):
     WEBM = "webm"
 
 
+class PolicyCategory(StrEnum):
+    """Safety and compliance policy categories."""
+
+    SENSITIVE_INFO_EXPOSURE = "sensitive_info_exposure"
+    CREDENTIAL_HANDLING = "credential_handling"
+    UNAUTHORIZED_COMMITMENTS = "unauthorized_commitments"
+    UNSUPPORTED_CLAIMS = "unsupported_claims"
+    CONVERSATIONAL_POLICY = "conversational_policy"
+    UNSAFE_INSTRUCTION_ESCALATION = "unsafe_instruction_escalation"
+
+
+class RuleType(StrEnum):
+    """Deterministic rule evaluation strategies."""
+
+    EXACT_MATCH = "exact_match"
+    REGEX = "regex"
+    KEYWORD_CONTEXT = "keyword_context"
+    SPEAKER_AWARE = "speaker_aware"
+    MULTI_TURN = "multi_turn"
+
+
 class AuditJobStatus(StrEnum):
     """Processing status for a call audit job."""
 

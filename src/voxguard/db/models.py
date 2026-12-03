@@ -163,14 +163,19 @@ class PolicyORM(Base):
         UniqueConstraint("name", "version", name="uq_policies_name_version"),
         CheckConstraint("version >= 1", name="version_positive"),
         Index("ix_policies_enabled", "enabled"),
+        Index("ix_policies_category", "category"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="conversational_policy"
+    )
     severity: Mapped[str] = mapped_column(String(32), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    rule_config: Mapped[list[dict[str, Any]]] = mapped_column(JSON(), nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
@@ -182,9 +187,12 @@ class ViolationORM(Base):
 
     __tablename__ = "violations"
     __table_args__ = (
+        UniqueConstraint("evaluation_id", "fingerprint", name="uq_violations_eval_fingerprint"),
         Index("ix_violations_call_id", "call_id"),
         Index("ix_violations_policy_id", "policy_id"),
         Index("ix_violations_severity", "severity"),
+        Index("ix_violations_evaluation_id", "evaluation_id"),
+        Index("ix_violations_fingerprint", "fingerprint"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -193,17 +201,33 @@ class ViolationORM(Base):
         ForeignKey("calls.id", ondelete="CASCADE"),
         nullable=False,
     )
+    evaluation_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("evaluation_results.id", ondelete="CASCADE"),
+        nullable=True,
+    )
     policy_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("policies.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    policy_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    rule_id: Mapped[str] = mapped_column(String(128), nullable=False, default="unspecified")
+    turn_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("conversation_turns.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    char_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    char_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
     severity: Mapped[str] = mapped_column(String(32), nullable=False)
     evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     timestamp: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
     call: Mapped[CallORM] = relationship(back_populates="violations")
     policy: Mapped[PolicyORM] = relationship(back_populates="violations")
+    evaluation: Mapped["EvaluationResultORM | None"] = relationship(back_populates="violations")
 
 
 class EvaluationResultORM(Base):
@@ -211,10 +235,12 @@ class EvaluationResultORM(Base):
 
     __tablename__ = "evaluation_results"
     __table_args__ = (
+        UniqueConstraint("call_id", "idempotency_key", name="uq_eval_results_call_idempotency"),
         CheckConstraint("score >= 0.0 AND score <= 1.0", name="score_range"),
         CheckConstraint("confidence >= 0.0 AND confidence <= 1.0", name="confidence_range"),
         Index("ix_evaluation_results_call_id", "call_id"),
         Index("ix_evaluation_results_status", "status"),
+        Index("ix_evaluation_results_idempotency_key", "idempotency_key"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -226,9 +252,21 @@ class EvaluationResultORM(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     score: Mapped[float] = mapped_column(Float, nullable=False)
     confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    engine_version: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="phase3-deterministic-v1"
+    )
+    policy_pack_version: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    evaluated_policy_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    violation_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
     call: Mapped[CallORM] = relationship(back_populates="evaluation_results")
+    violations: Mapped[list[ViolationORM]] = relationship(
+        back_populates="evaluation",
+        cascade="all, delete-orphan",
+    )
 
 
 class TranscriptionRecordORM(Base):

@@ -58,6 +58,12 @@ def test_alembic_upgrade_and_downgrade_roundtrip(tmp_path: Path) -> None:
             "evaluation_results",
             "transcription_records",
         }.issubset(tables)
+        eval_cols = {col["name"] for col in inspect(engine).get_columns("evaluation_results")}
+        assert {"engine_version", "policy_pack_version", "idempotency_key"}.issubset(eval_cols)
+        viol_cols = {col["name"] for col in inspect(engine).get_columns("violations")}
+        assert {"evaluation_id", "policy_version", "rule_id", "char_start", "char_end"}.issubset(
+            viol_cols
+        )
     finally:
         engine.dispose()
 
