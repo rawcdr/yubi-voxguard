@@ -76,6 +76,13 @@ async function requestJson<T>(
   });
 
   if (!res.ok) {
+    if (
+      res.status === 401 &&
+      !path.startsWith("/api/v1/dashboard/auth/") &&
+      typeof window !== "undefined"
+    ) {
+      window.dispatchEvent(new Event("voxguard:unauthorized"));
+    }
     let detail = `Request failed (${res.status})`;
     try {
       const body = (await res.json()) as { detail?: string };

@@ -171,8 +171,8 @@ export function HeroActivitySplineChart({ points }: { points: DashboardActivityP
         ]
       : points;
 
-  const width = 620;
-  const height = 190;
+  const width = 780;
+  const height = 200;
   const padL = 36;
   const padR = 24;
   const padT = 22;

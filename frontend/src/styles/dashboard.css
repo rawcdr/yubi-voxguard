@@ -87,14 +87,15 @@ a:hover {
   left: 14px;
 }
 
-/* App Shell — floating white sidebar + warm alabaster bento canvas */
+/* App Shell — floating white sidebar + full-width edge-to-edge bento canvas */
 .app-shell {
   display: flex;
+  width: 100%;
+  max-width: none;
   min-height: 100vh;
-  max-width: 1520px;
-  margin: 0 auto;
-  padding: 16px;
-  gap: 18px;
+  margin: 0;
+  padding: 12px 14px;
+  gap: 16px;
   align-items: stretch;
 }
 
@@ -337,16 +338,18 @@ a:hover {
 
 .content {
   width: 100%;
+  max-width: none;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding-bottom: 24px;
+  padding-bottom: 20px;
 }
 
 /* Bento Overview Architecture */
 .overview-bento {
+  width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 1.75fr) minmax(300px, 1fr);
+  grid-template-columns: minmax(0, 1.9fr) minmax(320px, 0.95fr);
   gap: 16px;
   align-items: stretch;
 }

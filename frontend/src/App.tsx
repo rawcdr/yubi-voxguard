@@ -50,6 +50,16 @@ export function DashboardRoutes() {
     void loadSession();
   }, [loadSession]);
 
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setSession((prev) => (prev ? { ...prev, authenticated: false, username: null } : prev));
+    };
+    window.addEventListener("voxguard:unauthorized", onUnauthorized);
+    return () => {
+      window.removeEventListener("voxguard:unauthorized", onUnauthorized);
+    };
+  }, []);
+
   const handleSyncMeta = useCallback((refreshedAt: Date | null, isRefreshing: boolean) => {
     setLastRefreshedAt(refreshedAt);
     setRefreshing(isRefreshing);
