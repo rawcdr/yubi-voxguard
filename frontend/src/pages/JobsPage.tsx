@@ -173,15 +173,14 @@ export function JobsPage({ pollingMs, refreshSignal, onSyncMeta }: PageSyncProps
               <table>
                 <thead>
                   <tr>
-                    <th>Job ID</th>
-                    <th>Call ID</th>
+                    <th>Job / Eval ID</th>
+                    <th>Call</th>
                     <th>Status</th>
                     <th>Mode</th>
                     <th>Attempts</th>
-                    <th>Created / Completed</th>
-                    <th>Evaluation ID</th>
-                    <th>Error Category</th>
-                    <th>Actions</th>
+                    <th>Timestamps (UTC)</th>
+                    <th>Error</th>
+                    <th style={{ textAlign: "right" }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -190,7 +189,10 @@ export function JobsPage({ pollingMs, refreshSignal, onSyncMeta }: PageSyncProps
                     return (
                       <tr key={job.id}>
                         <td className="mono">
-                          <Link to={`/jobs/${job.id}`}>{shortUuid(job.id)}</Link>
+                          <div>
+                            <Link to={`/jobs/${job.id}`}>{shortUuid(job.id)}</Link>
+                          </div>
+                          <div className="refresh-meta">{shortUuid(job.evaluation_id)}</div>
                         </td>
                         <td className="mono">
                           <div>{shortUuid(job.call_id)}</div>
@@ -209,10 +211,9 @@ export function JobsPage({ pollingMs, refreshSignal, onSyncMeta }: PageSyncProps
                           <div>{formatUtcTimestamp(job.created_at)}</div>
                           <div className="refresh-meta">{formatUtcTimestamp(job.completed_at)}</div>
                         </td>
-                        <td className="mono">{shortUuid(job.evaluation_id)}</td>
                         <td className="mono">{job.error_category ?? "—"}</td>
                         <td>
-                          <div style={{ display: "flex", gap: 6 }}>
+                          <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
                             <Link className="btn" to={`/jobs/${job.id}`}>
                               Details
                             </Link>

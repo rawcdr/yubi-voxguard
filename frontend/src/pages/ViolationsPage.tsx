@@ -177,8 +177,7 @@ export function ViolationsPage({ pollingMs, refreshSignal, onSyncMeta }: PageSyn
               <table>
                 <thead>
                   <tr>
-                    <th>Violation ID</th>
-                    <th>Policy</th>
+                    <th>Policy &amp; ID</th>
                     <th>Severity</th>
                     <th>Source</th>
                     <th>Call / Turn</th>
@@ -190,14 +189,14 @@ export function ViolationsPage({ pollingMs, refreshSignal, onSyncMeta }: PageSyn
                 <tbody>
                   {data.items.map((v) => (
                     <tr key={v.id}>
-                      <td className="mono">{shortUuid(v.id)}</td>
                       <td>
                         <div>
                           <strong>{v.policy_name}</strong>
                         </div>
-                        <span className="refresh-meta">
+                        <div className="refresh-meta">
                           v{v.policy_version} · {v.rule_id}
-                        </span>
+                        </div>
+                        <div className="refresh-meta mono">{shortUuid(v.id)}</div>
                       </td>
                       <td>
                         <SeverityBadge severity={v.severity} />
@@ -209,8 +208,8 @@ export function ViolationsPage({ pollingMs, refreshSignal, onSyncMeta }: PageSyn
                         <div>Call: {shortUuid(v.call_id)}</div>
                         <div className="refresh-meta">Turn: {shortUuid(v.turn_id)}</div>
                       </td>
-                      <td style={{ maxWidth: 260 }}>{v.evidence_snippet}</td>
-                      <td style={{ maxWidth: 240, color: "var(--text-secondary)" }}>
+                      <td style={{ maxWidth: 220 }}>{v.evidence_snippet}</td>
+                      <td style={{ maxWidth: 210, color: "var(--text-secondary)" }}>
                         {v.reasoning_summary ?? "Deterministic rule match"}
                       </td>
                       <td className="mono">{formatUtcTimestamp(v.timestamp)}</td>
